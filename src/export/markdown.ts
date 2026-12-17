@@ -24,11 +24,11 @@ export const BOARD_END = '<!-- kadence:board:end -->';
  */
 function cell(text: string): string {
   return text
-    .replace(/\|/g, '\\|')
-    .replace(/\n+/g, ' ')
-    // A zero-width space inside the token: it reads identically and no longer
-    // matches the marker the upsert searches for.
-    .replace(/kadence:board:(begin|end)/g, 'kadence:board:\u200b$1');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/([\\|`*_[\]~])/g, '\\$1')
+    .replace(/[\r\n]+/g, ' ');
 }
 
 function progressBar(done: number, total: number, width = 20): string {

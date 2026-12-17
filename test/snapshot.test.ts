@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createUlid } from '../src/core/ulid.js';
-import { append } from '../src/core/store.js';
+import { append, compact, eventsDir, readAll } from '../src/core/store.js';
 import { loadOrBuild, snapshotPath, SNAPSHOT_VERSION } from '../src/core/snapshot.js';
 import { project } from '../src/core/projection.js';
 import type { FlowEvent } from '../src/core/event.js';
@@ -66,6 +66,34 @@ describe('loadOrBuild', () => {
     append(root, created('Task'));
     expect(loadOrBuild(root).fromCache).toBe(false);
     expect(loadOrBuild(root).fromCache).toBe(true);
+  });
+
+  it('builds the cache fingerprint from physical files, including archives and duplicates', () => {
+    const archived = created('План');
+    append(root, archived);
+    append(root, created('Second'));
+    append(root, created('Third'));
+    compact(root, '2026-10');
+    const loose = { ...created('Launch 🚀'), ts: '2026-10-01T10:00:00.000Z' };
+    append(root, loose);
+    const dir = eventsDir(root);
+    const duplicate = join(dir, '2026-10', 'copy.json');
+    writeFileSync(duplicate, JSON.stringify(archived));
+    const files = [
+      join(dir, 'archive', '2026-09.json'),
+      join(dir, '2026-10', `${loose.id}.json`),
+      duplicate,
+    ];
+    expect(readAll(root).fingerprint).toEqual({
+      count: files.length,
+      lastEventId: 'copy',
+      bytes: files.reduce((total, file) => total + readFileSync(file).length, 0),
+    });
+    const cold = loadOrBuild(root);
+    expect(cold.state.tasks).toHaveLength(4);
+    expect(loadOrBuild(root).fromCache).toBe(true);
+    rmSync(duplicate);
+    expect(loadOrBuild(root).fromCache).toBe(false);
   });
 
   it('a new event invalidates the cache', () => {

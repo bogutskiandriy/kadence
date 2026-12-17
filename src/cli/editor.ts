@@ -66,9 +66,16 @@ export function editText(
 
     const editor = resolveEditor(env);
     // stdio inherit: the editor takes over the terminal, as it must.
-    const r = spawnSync(editor, [file], { stdio: 'inherit', shell: true });
+    // The editor setting can include flags. Pass the generated filename as data
+    // even when the temporary directory contains spaces or shell punctuation.
+    const fileArg = process.platform === 'win32' ? '"%KADENCE_EDIT_FILE%"' : '"$KADENCE_EDIT_FILE"';
+    const r = spawnSync(`${editor} ${fileArg}`, {
+      stdio: 'inherit',
+      shell: true,
+      env: { ...process.env, KADENCE_EDIT_FILE: file },
+    });
 
-    if (r.error !== undefined || (r.status !== null && r.status !== 0)) {
+    if (r.error !== undefined || r.status !== 0) {
       return {
         text: null,
         error: `Editor "${editor}" exited without saving.\nSet one explicitly:\n  export EDITOR=nano`,

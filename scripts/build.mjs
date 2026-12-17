@@ -2,7 +2,7 @@
 // а вони й формують ті мілісекунди, за які ми боремося (ADR-001).
 import { build } from 'esbuild';
 import { rmSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { copyFile, readFile } from 'node:fs/promises';
 
 // esbuild does not clean its output directory, so chunk hashes from previous
 // builds accumulate and ship inside the package as dead weight.
@@ -31,6 +31,10 @@ await build({
   banner: { js: '#!/usr/bin/env node' },
   minify: true,
 });
+
+// The journal reader lives in the shared CLI/UI chunk. Workers need a
+// standalone module next to it, just as they have in src/core.
+await copyFile('src/core/read-batch.mjs', 'dist/chunks/read-batch.mjs');
 
 const { statSync } = await import('node:fs');
 console.log(`built dist/cli.js (${(statSync('dist/cli.js').size / 1024).toFixed(0)} KB)`);

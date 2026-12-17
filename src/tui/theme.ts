@@ -1,3 +1,5 @@
+import blessed from 'blessed';
+import { terminalText } from '../cli/terminal-text.js';
 import { isOpen, type Priority, type Task } from '../core/projection.js';
 
 /**
@@ -48,7 +50,7 @@ export const STATUS_COLOR: Record<string, string> = {
 };
 
 export function statusColor(status: string): string {
-  return STATUS_COLOR[status] ?? THEME.text;
+  return Object.hasOwn(STATUS_COLOR, status) ? STATUS_COLOR[status]! : THEME.text;
 }
 
 const PRIORITY_GLYPH: Record<Priority, string> = {
@@ -78,8 +80,31 @@ const TYPE_GLYPH: Record<string, string> = {
  * the whole budget and leave the title four characters.
  */
 function shorten(text: string, max: number): string {
-  const chars = [...text];
-  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
+  if (max <= 0) return '';
+  if (cells(text) <= max) return text;
+  let prefix = '';
+  let used = 0;
+  for (const char of text) {
+    used += cells(char);
+    if (used >= max) break;
+    prefix += char;
+  }
+  return prefix + '…';
+}
+
+// Use the same cell widths as the widget that paints the result.
+const cells = (blessed as typeof blessed & { unicode: { strWidth(text: string): number } }).unicode.strWidth;
+
+export function widgetText(text: string): string {
+  return terminalText(text).replace(/[{}]/g, (brace) => brace === '{' ? '{open}' : '{close}');
+}
+
+function oneLine(text: string): string {
+  return terminalText(text).replace(/[\n\t]+/g, ' ');
+}
+
+function visibleWidth(markup: string): number {
+  return cells(stripTags(markup).replace(/\{(?:open|close)\}/g, 'x'));
 }
 
 /** Statuses whose cards recede, so open work is what the eye finds. */
@@ -121,7 +146,7 @@ export function renderCard(task: Task, width: number): string {
   const type = tag(TYPE_GLYPH[task.type] ?? ' ', 'gray');
   // The label is how a task is named on the command line, so it stays on the
   // card; it is not what the card is about, so it does not take the accent.
-  const label = tag(task.label, 'gray');
+  const label = tag(widgetText(task.label), 'gray');
 
   const marks: string[] = [];
   if (task.blockedBy.length > 0) marks.push(tag('⊘', 'red'));
@@ -144,7 +169,7 @@ export function renderCard(task: Task, width: number): string {
   // Meta is grey. Colour is kept for what asks for action: urgent and high
   // priority, a blocker, a contested claim, a date that has passed.
   const suffix = [
-    task.assignee !== null ? tag(`@${shorten(task.assignee.split('@')[0] ?? '', 8)}`, 'gray') : '',
+    task.assignee !== null ? tag(`@${widgetText(shorten(oneLine(task.assignee.split('@')[0] ?? ''), 8))}`, 'gray') : '',
     task.estimate !== null ? tag(String(task.estimate), 'gray') : '',
     marks.join(''),
   ]
@@ -154,14 +179,12 @@ export function renderCard(task: Task, width: number): string {
   // Budget the title against what the other parts actually occupy on screen.
   // An estimate here is not good enough: a card one character too wide wraps
   // and breaks the whole column grid.
-  const prefix = `${stripTags(priority)}${stripTags(type)} ${stripTags(label)} `;
-  const tail = suffix.length > 0 ? ` ${stripTags(suffix)}` : '';
-  const room = Math.max(4, width - prefix.length - tail.length);
-
-  const chars = [...task.title];
-  const title = chars.length > room ? `${chars.slice(0, room - 1).join('')}…` : task.title;
-
-  const card = `${priority}${type} ${label} ${title}${suffix.length > 0 ? ` ${suffix}` : ''}`;
+  const prefix = `${priority}${type} ${label} `;
+  const room = width - visibleWidth(prefix);
+  const title = oneLine(task.title);
+  if (room < 4) return widgetText(shorten(title, width));
+  const tail = suffix && room >= visibleWidth(suffix) + 5 ? ` ${suffix}` : '';
+  const card = prefix + widgetText(shorten(title, room - visibleWidth(tail))) + tail;
   return FINISHED.has(task.status) ? `{gray-fg}${stripTags(card)}{/}` : card;
 }
 
@@ -178,7 +201,7 @@ export function decorateCard(card: string, selected: boolean, width = 0): string
   // card stays in the same columns and is still findable without colour.
   // Given a width, the bar runs to the column edge instead of stopping ragged.
   const text = `▸${stripTags(card)}`;
-  const pad = Math.max(0, width - [...text].length);
+  const pad = Math.max(0, width - visibleWidth(text));
   return `{cyan-bg}{black-fg}${text}${' '.repeat(pad)}{/}`;
 }
 
@@ -190,13 +213,13 @@ export function decorateCard(card: string, selected: boolean, width = 0): string
  * it back in competition for the keyboard.
  */
 export function renderField(label: string, value: string, selected: boolean, width = 12): string {
-  const row = `${label.padEnd(width)} ${value}`;
+  const row = `${label.padEnd(width)} ${widgetText(oneLine(value))}`;
   return selected ? `{cyan-bg}{black-fg}▸ ${row}{/}` : `  ${row}`;
 }
 
 /** Visible length, ignoring blessed markup. */
 export function stripTags(text: string): string {
-  return text.replace(/\{[^}]*\}/g, '');
+  return text.replace(/\{(?!open\}|close\})[^}]*\}/g, '');
 }
 
 /**

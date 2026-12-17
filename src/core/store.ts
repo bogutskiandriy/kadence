@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { parse, serialize, type FlowEvent } from './event.js';
+import { basename, join, sep } from 'node:path';
+import { readJournalFiles } from './journal-reader.js';
+import { decodeEvent, parse, serialize, type FlowEvent } from './event.js';
 
 /**
  * The on-disk event journal.
  *
- * Synchronous on purpose: the CLI does one thing and exits, there is nothing
- * to block, and async reading measured 42 ms slower (ADR-005).
+ * Public reads are synchronous (ADR-005). For large journals the reader
+ * overlaps file I/O while keeping parsing and ordering on this thread.
  */
 
 /** Share of unreadable events above which staying silent is unsafe. */
@@ -57,7 +58,15 @@ export function append(root: string, event: FlowEvent): void {
   renameSync(tmp, target);
 }
 
+/** The cache tracks files, including archives, duplicate IDs and unfamiliar event types. */
+export interface JournalFingerprint {
+  lastEventId: string;
+  count: number;
+  bytes: number;
+}
+
 export interface ReadResult {
+  fingerprint: JournalFingerprint;
   events: FlowEvent[];
   /** Paths of events that could not be read. */
   corrupted: string[];
@@ -74,20 +83,23 @@ export function readAll(root: string): ReadResult {
   const seen = new Set<string>();
   let unknownTypes = 0;
 
-  const archives = listJsonFiles(archiveDir(root));
-  const archiveSet = new Set(archives);
+  const archivePrefix = archiveDir(root) + sep;
+  const files = listJsonFiles(base);
+  const fingerprint = { lastEventId: '', count: files.length, bytes: 0 };
 
-  for (const file of listJsonFiles(base)) {
-    let text: string;
-    try {
-      text = readFileSync(file, 'utf8');
-    } catch {
+  let index = 0;
+  for (const text of readJournalFiles(files)) {
+    const file = files[index++]!;
+    const id = basename(file, '.json');
+    if (id > fingerprint.lastEventId) fingerprint.lastEventId = id;
+    if (text === null) {
       corrupted.push(file);
       continue;
     }
+    fingerprint.bytes += Buffer.byteLength(text);
 
     // An archive holds an array of events, not a single event.
-    if (archiveSet.has(file)) {
+    if (file.startsWith(archivePrefix)) {
       let batch: unknown;
       try {
         batch = JSON.parse(text);
@@ -100,7 +112,7 @@ export function readAll(root: string): ReadResult {
         continue;
       }
       for (const item of batch) {
-        const one = parse(JSON.stringify(item));
+        const one = decodeEvent(item);
         if (one.unknownType) {
           unknownTypes++;
         } else if (one.error !== null || one.event === null) {
@@ -133,6 +145,7 @@ export function readAll(root: string): ReadResult {
 
   const total = events.length + corrupted.length;
   return {
+    fingerprint,
     events,
     corrupted,
     unknownTypes,
@@ -196,7 +209,13 @@ function readArchive(path: string): FlowEvent[] | null {
   try {
     const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
     if (!Array.isArray(raw)) return null;
-    return raw.map((x) => parse(JSON.stringify(x)).event).filter((e): e is FlowEvent => e !== null);
+    const events: FlowEvent[] = [];
+    for (const item of raw) {
+      const { event } = decodeEvent(item);
+      if (event === null) return null;
+      events.push(event);
+    }
+    return events;
   } catch {
     return null;
   }
@@ -261,9 +280,9 @@ export function compactionPlan(root: string, keepFromMonth: string): CompactionP
     // dry run and the summary disagree.
     // A month whose archive is unreadable will be skipped, not archived; the
     // plan says so by counting nothing already filed rather than guessing.
-    const already = new Set(
-      (readArchive(join(archiveDir(root), `${entry.name}.json`)) ?? []).map((e) => e.id),
-    );
+    const archive = readArchive(join(archiveDir(root), `${entry.name}.json`));
+    if (archive === null) continue;
+    const already = new Set(archive.map((e) => e.id));
     let count = 0;
     let unreadable = false;
     for (const file of listJsonFiles(join(base, entry.name))) {

@@ -29,6 +29,11 @@ export function runTemplateSave(
     });
   }
 
+  const estimate = fields['estimate'];
+  if (estimate !== undefined && (typeof estimate !== 'number' || !Number.isFinite(estimate) || estimate < 0)) {
+    return failure(2, 'invalid_argument', 'Estimate must be zero or a positive number.');
+  }
+
   const kept: Record<string, unknown> = {};
   for (const key of ALLOWED) {
     if (fields[key] !== undefined) kept[key] = fields[key];

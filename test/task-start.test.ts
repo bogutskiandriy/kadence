@@ -56,6 +56,10 @@ describe('task start', () => {
     expect(runTaskEdit(dir, env, 'KAD-1', { start: 'soon' }).ok).toBe(false);
   });
 
+  it('checks the calendar day even when only a due date is supplied on creation', () => {
+    expect(runTaskAdd(dir, env, 'Schedule', { due: '2026-02-30' }).ok).toBe(false);
+  });
+
   it('after the due date is refused, on add and on edit', () => {
     expect(runTaskAdd(dir, env, 'Backwards', { start: '2026-12-20', due: '2026-12-01' }).ok).toBe(false);
 

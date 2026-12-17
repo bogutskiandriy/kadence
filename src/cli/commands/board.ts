@@ -1,6 +1,7 @@
 import { renderBoard, colorsEnabled, page, pageNote } from '../output.js';
 import type { Task, ProjectState } from '../../core/projection.js';
 import {
+  repoRelative,
   resolveContext,
   isContext,
   loadState,
@@ -11,7 +12,6 @@ import {
 } from './task.js';
 import { append, readAll } from '../../core/store.js';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { writeExport } from '../write-export.js';
 import { boardHtml } from '../../export/html.js';
 import { boardMarkdown, upsertBoardSection } from '../../export/markdown.js';
@@ -102,7 +102,7 @@ export function runBoard(
     tasks = active === undefined ? [] : tasks.filter((t) => t.sprint === active.id);
   }
 
-  const columns: Record<string, Task[]> = {};
+  const columns: Record<string, Task[]> = Object.create(null);
   for (const column of state.statuses) {
     if (column === HIDDEN_FROM_BOARD) continue;
     columns[column] = tasks.filter((t) => t.status === column);
@@ -135,7 +135,7 @@ export function runBoard(
     list.map((task) => ({ column, task })),
   );
   const paged = page(flat, filters.limit, filters.offset);
-  const shownColumns: Record<string, Task[]> = {};
+  const shownColumns: Record<string, Task[]> = Object.create(null);
   for (const column of Object.keys(columns)) shownColumns[column] = [];
   for (const { column, task } of paged.shown) shownColumns[column]!.push(task);
 
@@ -433,7 +433,9 @@ export function runBoardExport(
         hint: 'kadence board export --md --file docs/board.md',
       });
     }
-    const path = join(ctx.root, 'README.md');
+    const resolved = repoRelative(ctx.root, 'README.md', 'kadence board export --md');
+    if ('exitCode' in resolved) return resolved;
+    const path = resolved.full;
     if (!existsSync(path)) {
       // Creating one would be a different command and a bigger promise. This
       // updates a file the project already keeps.

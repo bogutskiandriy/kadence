@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Cold starts build the cache fingerprint while reading the journal. Large
+  journals can read several files in parallel, and archived events are
+  validated without converting each one back to JSON.
+
 ## [0.12.1] — 2026-11-06
 
 **The first published release with Scrum, the timeline and the calendar.**

@@ -1,4 +1,4 @@
-import { isAbsolute, join, relative, dirname, resolve } from 'node:path';
+import { isAbsolute, join, relative, dirname, resolve, sep } from 'node:path';
 import { ERROR_CODES, TASK_FIELDS, type ErrorCode } from '../../agent/contract.js';
 import {
   findRepoRoot,
@@ -42,7 +42,7 @@ import {
 } from '../../core/query.js';
 import { findMilestone } from './milestone.js';
 import { rankBetween, compareRank } from '../../core/rank.js';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs';
 
 /**
  * Default columns, shown in help before a repository exists.
@@ -246,6 +246,9 @@ export function runTaskAdd(
     return unknownValue('unknown_priority', 'priority', options.priority as string, PRIORITIES);
   }
 
+  if (options.estimate !== undefined && (!Number.isFinite(options.estimate) || options.estimate < 0)) {
+    return failure(2, 'invalid_argument', 'Estimate must be zero or a positive number.');
+  }
   const dates = checkDates(options.start, options.due);
   if (dates !== null) return dates;
 
@@ -980,18 +983,11 @@ export function runTaskEdit(
   if (edits.priority !== undefined && !PRIORITIES.includes(edits.priority as Priority)) {
     return unknownValue('unknown_priority', 'priority', edits.priority as string, PRIORITIES);
   }
-  if (edits.due !== undefined && edits.due !== '' && !isIsoDate(edits.due)) {
-    return {
-      ...failure(
-        2,
-        'invalid_argument',
-        `Due date must be YYYY-MM-DD, got "${edits.due}".\n  kadence task edit KAD-1 --due 2026-09-30`,
-        { received: edits.due },
-      ),
-    };
+  if (edits.estimate !== undefined && (!Number.isFinite(edits.estimate) || edits.estimate < 0)) {
+    return failure(2, 'invalid_argument', 'Estimate must be zero or a positive number.');
   }
-  const startFormat = checkDates(edits.start, undefined);
-  if (startFormat !== null) return startFormat;
+  const dates = checkDates(edits.start, edits.due);
+  if (dates !== null) return dates;
 
   // `--label` replaces the set and `--add-label` changes one; together they say
   // two different things about the same field, and picking one silently is the
@@ -1142,13 +1138,16 @@ export function runTaskEdit(
  * edit, where "the due date" alone would not say whose.
  */
 function checkDates(start: string | undefined, due: string | undefined, label?: string): CommandResult | null {
+  if (due !== undefined && due !== '' && !isIsoDate(due)) {
+    return failure(2, 'invalid_argument', `Due date must be YYYY-MM-DD, got "${due}".`, { received: due });
+  }
   if (start === undefined || start === '') return null;
   if (!isIsoDate(start)) {
     return failure(2, 'invalid_argument', `Start must be YYYY-MM-DD, got "${start}".\n  kadence task edit KAD-1 --start 2026-12-01`, {
       received: start,
     });
   }
-  if (due !== undefined && due !== '' && isIsoDate(due) && start > due) {
+  if (due !== undefined && due !== '' && start > due) {
     return failure(
       2,
       'invalid_argument',
@@ -1309,7 +1308,7 @@ export function repoRelative(
   }
   const full = resolve(root, trimmed);
   const rel = relative(root, full);
-  if (rel.length === 0 || rel.startsWith('..') || isAbsolute(rel)) {
+  if (rel.length === 0 || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     // An absolute path stops meaning anything the moment the journal reaches
     // another machine, and a path above the root is not this project's to write.
     return failure(
@@ -1319,7 +1318,23 @@ export function repoRelative(
       { received: input, hint },
     );
   }
-  return { rel, full };
+  // Resolve existing links before accepting a destination whose parents may be missing.
+  try {
+    const base = realpathSync(root);
+    let current = base;
+    for (const component of rel.split(sep)) {
+      current = join(current, component);
+      if (!lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+      current = realpathSync(current);
+      const target = relative(base, current);
+      if (target === '..' || target.startsWith(`..${sep}`) || isAbsolute(target)) {
+        return failure(2, 'invalid_argument', `${input} points outside the repository.`, { received: input, hint });
+      }
+    }
+    return { rel, full: current };
+  } catch {
+    return failure(2, 'invalid_argument', `Could not resolve the path ${input}.`, { received: input, hint });
+  }
 }
 
 export function runTaskDoc(

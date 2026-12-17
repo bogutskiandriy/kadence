@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
 import {
+  repoRelative,
   runTaskAdd,
   runTaskMove,
   runTaskAssign,
@@ -158,6 +159,14 @@ describe('HTML export', () => {
       expect(r.error!.code).toBe('invalid_argument');
       expect(existsSync(join(dir, '..', 'escaped.html'))).toBe(false);
     }
+  });
+
+  it('validates the resolved location of a linked directory before accepting new files', () => {
+    symlinkSync(tmpdir(), join(dir, 'linked'), 'junction');
+    expect(repoRelative(dir, 'linked/new/file.md', 'choose a local path')).toMatchObject({ ok: false });
+    mkdirSync(join(dir, 'docs'));
+    symlinkSync(join(dir, 'docs'), join(dir, 'internal'), 'junction');
+    expect(repoRelative(dir, 'internal/file.md', '')).toMatchObject({ rel: join('internal', 'file.md') });
   });
 
   it('fails rather than throwing when the target is a directory', () => {

@@ -95,35 +95,7 @@ export async function runUi(cwd: string, env: NodeJS.ProcessEnv): Promise<Comman
 
     comment: (taskId, text) => messageOf(runTaskComment(cwd, env, taskId, text)),
 
-    /**
-     * Every editable field goes through the same command the CLI uses.
-     *
-     * Status and assignee have their own commands because they write different
-     * event types; the rest are ordinary field edits.
-     */
-    setField: (taskId, field, value) => {
-      const text = value.trim();
-
-      if (field === 'status') return messageOf(runTaskMove(cwd, env, taskId, text));
-      if (field === 'assignee') {
-        return messageOf(runTaskAssign(cwd, env, taskId, text.length === 0 ? 'none' : text));
-      }
-      if (field === 'estimate') {
-        const points = Number(text);
-        if (!Number.isFinite(points) || points < 0) return 'Estimate must be a positive number.';
-        return messageOf(runTaskEdit(cwd, env, taskId, { estimate: points }));
-      }
-      if (field === 'labels') {
-        const labels = text
-          .split(',')
-          .map((l) => l.trim())
-          .filter((l) => l.length > 0);
-        return messageOf(runTaskEdit(cwd, env, taskId, { labels }));
-      }
-
-      // title, description, type, priority, due — plain string fields.
-      return messageOf(runTaskEdit(cwd, env, taskId, { [field]: text }));
-    },
+    setField: (taskId, field, value) => setBoardField(cwd, env, taskId, field, value),
     logTime: (taskId, duration) => messageOf(runTaskLog(cwd, env, taskId, duration)),
     setPriority: (taskId, priority) => messageOf(runTaskEdit(cwd, env, taskId, { priority })),
     addToSprint: (taskId) => messageOf(runSprintAdd(cwd, env, taskId, {})),
@@ -147,4 +119,35 @@ export async function runUi(cwd: string, env: NodeJS.ProcessEnv): Promise<Comman
 /** First line only — the board has one status row, not a scrollback. */
 function messageOf(result: CommandResult): string {
   return result.message.split('\n')[0] ?? '';
+}
+
+/** Save an edit from the detail dialog through the corresponding CLI command. */
+export function setBoardField(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  taskId: string,
+  field: string,
+  value: string,
+): string {
+  const text = value.trim();
+
+  if (field === 'status') return messageOf(runTaskMove(cwd, env, taskId, text));
+  if (field === 'assignee') {
+    return messageOf(runTaskAssign(cwd, env, taskId, text.length === 0 ? 'none' : text));
+  }
+  if (field === 'estimate') {
+    const points = Number(text);
+    if (text === '' || !Number.isFinite(points) || points < 0) return 'Enter zero or a positive number of points.';
+    return messageOf(runTaskEdit(cwd, env, taskId, { estimate: points }));
+  }
+  if (field === 'labels') {
+    const labels = text
+      .split(',')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    return messageOf(runTaskEdit(cwd, env, taskId, { labels }));
+  }
+
+  // title, description, type, priority, start, due — plain string fields.
+  return messageOf(runTaskEdit(cwd, env, taskId, { [field]: text }));
 }

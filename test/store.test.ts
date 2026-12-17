@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createUlid } from '../src/core/ulid.js';
 import { append, readAll, eventsDir } from '../src/core/store.js';
+import { readJournalFiles } from '../src/core/journal-reader.js';
 import type { FlowEvent } from '../src/core/event.js';
 
 let root: string;
@@ -69,6 +70,26 @@ describe('append', () => {
     append(root, ev());
     const files = readdirSync(eventsDir(root), { recursive: true }) as string[];
     expect(files.some((f) => f.includes('.tmp'))).toBe(false);
+  });
+});
+
+describe('readJournalFiles', () => {
+  it('keeps file positions across batches, failed reads and the prefetch byte limit', () => {
+    const small = join(root, 'small.json');
+    const large = join(root, 'large.json');
+    const missing = join(root, 'missing.json');
+    writeFileSync(small, 'small');
+    writeFileSync(large, 'x'.repeat(4 * 1024 * 1024));
+    const files = Array<string>(4001).fill(small);
+    files[0] = missing;
+    files[2001] = missing;
+    files[2002] = large;
+    files[4000] = missing;
+    const lengths = Array.from(readJournalFiles(files), (text) => text?.length ?? null);
+    expect(lengths).toEqual(files.map((file) => {
+      if (file === missing) return null;
+      return file === large ? 4 * 1024 * 1024 : 5;
+    }));
   });
 });
 

@@ -1,3 +1,4 @@
+import { terminalText } from './terminal-text.js';
 import type { Task, Priority, Cycle, Note } from '../core/projection.js';
 import { isOpen } from '../core/projection.js';
 import { DEFAULT_LIST_LIMIT } from '../agent/contract.js';
@@ -84,6 +85,7 @@ const TITLE_LIMIT = 72;
 
 /** Truncates on a character boundary, so multi-byte titles stay intact. */
 function truncate(text: string, limit: number = TITLE_LIMIT): string {
+  text = terminalText(text).replace(/[\n\t]+/g, ' ');
   const chars = [...text];
   return chars.length <= limit ? text : `${chars.slice(0, limit - 1).join('')}…`;
 }
@@ -109,7 +111,7 @@ export function renderTaskTable(tasks: readonly Task[], colors: boolean): string
   return tasks
     .map((t) => {
       const label = paint(pad(t.label, labelW), ANSI.bold, colors);
-      const status = paint(pad(t.status, statusW), STATUS_COLOR[t.status] ?? ANSI.dim, colors);
+      const status = paint(pad(t.status, statusW), Object.hasOwn(STATUS_COLOR, t.status) ? STATUS_COLOR[t.status]! : ANSI.dim, colors);
       const estimate = t.estimate === null ? '' : paint(` (${t.estimate})`, ANSI.dim, colors);
       return `${label}  ${status}  ${truncate(t.title)}${estimate}`;
     })
@@ -177,7 +179,7 @@ export function boardLine(t: Task, colors: boolean): string {
   parts.push(truncate(t.title));
 
   const tail: string[] = [];
-  if (t.assignee !== null) tail.push(`@${t.assignee.split('@')[0]}`);
+  if (t.assignee !== null) tail.push(`@${terminalText(t.assignee).split('@')[0]?.replace(/[\n\t]+/g, ' ')}`);
   if (t.estimate !== null) tail.push(`${t.estimate}`);
   if (tail.length > 0) parts.push(paint(`(${tail.join(', ')})`, ANSI.dim, colors));
 

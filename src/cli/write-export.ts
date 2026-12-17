@@ -21,8 +21,8 @@ export function writeExport(
   if ('exitCode' in resolved) return resolved;
 
   // git does not version empty directories, so the parent may not be there.
-  mkdirSync(dirname(resolved.full), { recursive: true });
   try {
+    mkdirSync(dirname(resolved.full), { recursive: true });
     writeFileSync(resolved.full, content, 'utf8');
   } catch (err) {
     // A directory at the target throws EISDIR out of the command, past the
