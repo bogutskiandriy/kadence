@@ -1,4 +1,5 @@
 import cac from 'cac';
+import { terminalText, terminalMessage } from './terminal-text.js';
 import { runInit, shouldGuide, greetsPerson, HOOK_AGENTS, type HookAgent } from './commands/init.js';
 import { codaGreeting } from './coda.js';
 import { colorsEnabled } from './output.js';
@@ -126,7 +127,7 @@ const cli = cac('kadence');
  * cannot parse it. Everything human goes to stderr.
  */
 function emit(result: CommandResult, json: boolean): never {
-  for (const w of result.warnings ?? []) writeAll(2, `${w}\n`);
+  for (const w of result.warnings ?? []) writeAll(2, `${terminalText(w)}\n`);
 
   if (json) {
     // A structured error when the command supplied one, the sentence otherwise:
@@ -138,7 +139,8 @@ function emit(result: CommandResult, json: boolean): never {
     };
     writeAll(1, `${JSON.stringify(payload)}\n`);
   } else {
-    writeAll(result.ok ? 1 : 2, `${result.message}\n`);
+    const tty = result.ok ? process.stdout.isTTY : process.stderr.isTTY;
+    writeAll(result.ok ? 1 : 2, `${terminalMessage(result.message, colorsEnabled(process.env, tty === true))}\n`);
   }
   process.exit(result.exitCode);
 }
@@ -203,6 +205,11 @@ function rawFlagAll(name: string, argv: readonly string[] = process.argv): strin
     else if (arg.startsWith(`${flag}=`)) found.push(arg.slice(flag.length + 1));
   }
   return found;
+}
+
+function parseEstimate(value: unknown): number {
+  const text = String(value);
+  return text.trim() === '' ? NaN : Number(text);
 }
 
 function rawFlag(name: string, argv: readonly string[] = process.argv): string | undefined {
@@ -945,7 +952,7 @@ cli
   .option('--label <name>', 'Label; repeat the flag for several. On edit, the set becomes exactly this')
   .option('--add-label <name>', 'Add one label, leaving the rest; repeat for several')
   .option('--remove-label <name>', 'Remove one label, leaving the rest; repeat for several')
-  .option('--estimate <points>', 'Estimate in points, a positive number')
+  .option('--estimate <points>', 'Estimate in points, zero or a positive number')
   .option('--start <date>', 'Planned start, YYYY-MM-DD; empty string clears it. The timeline plans from it')
   .option('--due <date>', 'Due date, YYYY-MM-DD; empty string clears it')
   .option('--status <status>', `Filter by status: ${TASK_STATUSES.join(' | ')}`)
@@ -1074,11 +1081,11 @@ cli
           if (arg === undefined) {
             emit(usage('A title is required:\n  kadence task add "Fix login"'), json);
           }
-          const estimate = options.estimate === undefined ? undefined : Number(options.estimate);
+          const estimate = options.estimate === undefined ? undefined : parseEstimate(options.estimate);
           if (estimate !== undefined && (!Number.isFinite(estimate) || estimate < 0)) {
             emit(
               usage(
-                `Estimate must be a positive number, got "${options.estimate}".\n` +
+                `Estimate must be zero or a positive number, got "${options.estimate}".\n` +
                   '  kadence task add "Fix login" --estimate 3',
               ),
               json,
@@ -1109,7 +1116,7 @@ cli
               ...(options.assignee !== undefined ? { assignee: options.assignee } : {}),
               ...(labels !== undefined ? { labels } : {}),
               ...(options.start !== undefined ? { start: rawFlag('start') ?? String(options.start) } : {}),
-              ...(options.due !== undefined ? { due: options.due } : {}),
+              ...(options.due !== undefined ? { due: rawFlag('due') ?? String(options.due) } : {}),
               ...(options.parent !== undefined ? { parent: options.parent } : {}),
               ...(estimate !== undefined ? { estimate } : {}),
               // cac turns `--no-dod` into `dod: false`.
@@ -1273,9 +1280,9 @@ cli
           if (arg === undefined) {
             emit(usage('Which task?\n  kadence task edit KAD-1 --priority high'), json);
           }
-          const estimate = options.estimate === undefined ? undefined : Number(options.estimate);
+          const estimate = options.estimate === undefined ? undefined : parseEstimate(options.estimate);
           if (estimate !== undefined && (!Number.isFinite(estimate) || estimate < 0)) {
-            emit(usage(`Estimate must be a positive number, got "${options.estimate}".`), json);
+            emit(usage(`Estimate must be zero or a positive number, got "${options.estimate}".`), json);
           }
           // cac gives a single flag as a string and repeats as an array.
           const many = (v: string | string[] | undefined): string[] | undefined =>
@@ -1325,7 +1332,7 @@ cli
               ...(options.type !== undefined ? { type: options.type } : {}),
               ...(options.priority !== undefined ? { priority: options.priority } : {}),
               ...(options.start !== undefined ? { start: rawFlag('start') ?? String(options.start) } : {}),
-              ...(options.due !== undefined ? { due: options.due } : {}),
+              ...(options.due !== undefined ? { due: rawFlag('due') ?? String(options.due) } : {}),
               ...(estimate !== undefined ? { estimate } : {}),
               ...(labels !== undefined ? { labels } : {}),
               ...(addLabels !== undefined ? { addLabels } : {}),
@@ -1743,7 +1750,7 @@ cli
               ...(options.priority !== undefined ? { priority: options.priority } : {}),
               ...(options.assignee !== undefined ? { assignee: options.assignee } : {}),
               ...(labels !== undefined ? { labels } : {}),
-              ...(options.estimate !== undefined ? { estimate: Number(options.estimate) } : {}),
+              ...(options.estimate !== undefined ? { estimate: parseEstimate(options.estimate) } : {}),
             }),
             json,
           );
@@ -1825,7 +1832,7 @@ const negativeEstimate = process.argv.findIndex(
 if (negativeEstimate !== -1) {
   emit(
     usage(
-      `Estimate must be a positive number, got "${process.argv[negativeEstimate]}".\n` +
+      `Estimate must be zero or a positive number, got "${process.argv[negativeEstimate]}".\n` +
         '  kadence task add "Fix login" --estimate 3',
       { received: process.argv[negativeEstimate]! },
     ),
@@ -1862,7 +1869,7 @@ function parserFailure(err: Error): never {
   // kadence, and labelling it `invalid_argument` would send an agent looking
   // for a typo it did not make.
   if (err.name !== 'CACError') {
-    writeAll(2, `${err.stack ?? err.message}\n`);
+    writeAll(2, `${terminalText(err.stack ?? err.message)}\n`);
     process.exit(1);
   }
   const command = cli.matchedCommandName;

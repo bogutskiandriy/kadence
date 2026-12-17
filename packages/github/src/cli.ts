@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { writeSync as require$writeSync } from 'node:fs';
+import { terminalText } from '../../../src/cli/terminal-text.js';
 import { publish, realRunner, type Task } from './publish.js';
 
 /**
@@ -49,15 +50,20 @@ requests; this package is the only part that does.`;
 
 /** Every task on the board, read from the tracker's own JSON contract. */
 function readBoard(): Task[] | null {
-  // `--summary` exists for exactly this: the publisher needs no history and no
-  // comments, and asking for them on a large board is the cost Probe C measured.
-  const r = spawnSync('kadence', ['board', '--json', '--summary'], { encoding: 'utf8' });
-  if (r.status !== 0) return null;
-  try {
-    const parsed = JSON.parse(r.stdout) as { columns: Record<string, Task[]> };
-    return Object.values(parsed.columns).flat();
-  } catch {
-    return null;
+  const fields = 'label,title,description,status,type,priority,assignee,estimate,labels,criteria';
+  const tasks: Task[] = [];
+  for (;;) {
+    const args = ['board', '--json', '--fields', fields, '--offset', String(tasks.length)];
+    const result = spawnSync('kadence', args, { encoding: 'utf8' });
+    if (result.status !== 0) return null;
+    try {
+      const page = JSON.parse(result.stdout) as { columns: Record<string, Task[]>; tasksTotal: number };
+      const batch = Object.values(page.columns).flat();
+      tasks.push(...batch);
+      if (tasks.length >= page.tasksTotal || batch.length === 0) return tasks;
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -68,7 +74,7 @@ function main(argv: readonly string[]): number {
     return 0;
   }
   if (args[0] !== 'publish') {
-    writeAll(2, `Unknown command "${args[0]}".\n\n${USAGE}\n`);
+    writeAll(2, `Unknown command "${terminalText(args[0] ?? '')}".\n\n${USAGE}\n`);
     return 2;
   }
 
@@ -108,7 +114,7 @@ function main(argv: readonly string[]): number {
       : { ...(result.data ?? {}), schema: 'kadence/v1', ok: false, error: { message: result.message } };
     writeAll(1, `${JSON.stringify(payload)}\n`);
   } else {
-    writeAll(result.ok ? 1 : 2, `${result.message}\n`);
+    writeAll(result.ok ? 1 : 2, `${terminalText(result.message)}\n`);
   }
   return result.exitCode;
 }

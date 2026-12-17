@@ -15,6 +15,7 @@ import {
   columnWidths,
   CARD_MARKS,
 } from '../src/tui/theme.js';
+import { setBoardField } from '../src/cli/commands/ui.js';
 import { createUlid } from '../src/core/ulid.js';
 import { project } from '../src/core/projection.js';
 import type { FlowEvent } from '../src/core/event.js';
@@ -36,6 +37,13 @@ function task(data: Record<string, unknown>) {
 }
 
 describe('card rendering', () => {
+  it('displays braces literally on both selected and unselected cards', () => {
+    const card = renderCard(task({ title: 'Plan {bold} draft' }), 50);
+    for (const selected of [true, false]) {
+      expect(decorateCard(card, selected)).toContain('{open}bold{close}');
+    }
+  });
+
   it('fits within the column width', () => {
     const card = renderCard(task({ title: 'A'.repeat(200), estimate: 5 }), 30);
     expect(stripTags(card).length).toBeLessThanOrEqual(32);
@@ -219,32 +227,23 @@ describe('editable fields', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  /** Mirrors what the board's setField callback does for each field. */
-  async function setField(field: string, value: string): Promise<string> {
-    const { runUi } = await import('../src/cli/commands/ui.js');
-    void runUi; // imported to prove the module loads outside a TTY
-    const cli = resolve('dist/cli.js');
-    const args =
-      field === 'status'
-        ? ['task', 'move', 'KAD-1', value]
-        : field === 'assignee'
-          ? ['task', 'assign', 'KAD-1', value]
-          : ['task', 'edit', 'KAD-1', `--${field}`, value];
-    const r = spawnSync('node', [cli, ...args], { cwd: dir, encoding: 'utf8' });
-    return r.stdout + r.stderr;
+  function setField(field: string, value: string): string {
+    return setBoardField(dir, {}, 'KAD-1', field, value);
   }
 
-  it('each field the dialog offers is backed by a real command', async () => {
-    // The dialog must not offer a field the CLI cannot actually change.
+  it('saves field edits from the dialog', () => {
     for (const [field, value] of [
       ['title', 'Renamed'],
       ['priority', 'urgent'],
       ['type', 'bug'],
       ['due', '2026-12-01'],
+      ['start', '2026-11-30'],
+      ['labels', 'release, docs'],
+      ['estimate', '0'],
       ['status', 'todo'],
       ['assignee', 'dev@example.com'],
     ] as const) {
-      const out = await setField(field, value);
+      const out = setField(field, value);
       expect(out).not.toMatch(/unknown|error/i);
     }
 
@@ -256,14 +255,18 @@ describe('editable fields', () => {
     expect(task.title).toBe('Renamed');
     expect(task.priority).toBe('urgent');
     expect(task.type).toBe('bug');
+    expect(task.start).toBe('2026-11-30');
+    expect(task.estimate).toBe(0);
+    expect(task.labels).toEqual(['release', 'docs']);
     expect(task.due).toBe('2026-12-01');
     expect(task.status).toBe('todo');
     expect(task.assignee).toBe('dev@example.com');
   });
 
-  it('rejects a bad value the same way the CLI does', async () => {
-    expect(await setField('priority', 'critical')).toMatch(/unknown priority/i);
-    expect(await setField('due', 'tomorrow')).toMatch(/YYYY-MM-DD/);
+  it('rejects a bad value the same way the CLI does', () => {
+    expect(setField('priority', 'critical')).toMatch(/unknown priority/i);
+    expect(setField('estimate', '')).toMatch(/points/i);
+    expect(setField('due', 'tomorrow')).toMatch(/YYYY-MM-DD/);
   });
 });
 
@@ -294,6 +297,15 @@ describe('multi-line descriptions', () => {
       encoding: 'utf8',
     });
     expect(raw).toContain('"description": [');
+  });
+
+  it('renders a single plain board row while JSON preserves the original title', () => {
+    const title = 'One\nrow {release}';
+    spawnSync('node', [CLI, 'task', 'add', title], { cwd: dir });
+    const plain = execFileSync('node', [CLI, 'board'], { cwd: dir, encoding: 'utf8' });
+    const json = execFileSync('node', [CLI, 'board', '--json'], { cwd: dir, encoding: 'utf8' });
+    expect(plain).toContain('One row {release}');
+    expect(JSON.parse(json).columns.backlog[0].title).toBe(title);
   });
 
   it('shows only the first line on the card, not the whole text', () => {

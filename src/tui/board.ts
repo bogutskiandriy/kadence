@@ -1,7 +1,9 @@
 import blessed from 'blessed';
+import { terminalText } from '../cli/terminal-text.js';
 import type { Task, ProjectState } from '../core/projection.js';
 import {
   THEME,
+  widgetText,
   statusColor,
   renderCard,
   decorateCard,
@@ -231,7 +233,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
   });
 
   function say(text: string, color: string = THEME.warn): void {
-    status.setContent(` ${text}`);
+    status.setContent(` ${widgetText(text)}`);
     status.style.fg = color;
     screen.render();
   }
@@ -295,7 +297,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
         left: 0,
         width: 12,
         bottom: 2,
-        label: ` ${st} `,
+        label: ` ${terminalText(st)} `,
         border: { type: 'line' },
         style: { border: { fg: THEME.border }, label: { fg: statusColor(st), bold: false } },
       });
@@ -340,7 +342,8 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       branch = callbacks.branchEventIds();
     }
 
-    if (columns.length !== visibleStatuses().length) build();
+    const statuses = visibleStatuses();
+    if (columns.length !== statuses.length || columns.some((col, i) => col.status !== statuses[i])) build();
     focused = Math.min(focused, Math.max(0, columns.length - 1));
 
     let open = 0;
@@ -353,8 +356,8 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       if (col.status !== DONE) {
         open += col.tasks.length;
         points += col.tasks.reduce((n, t) => n + (t.estimate ?? 0), 0);
+        if (col.tasks.some((t) => t.estimate !== null)) estimated = true;
       }
-      if (col.tasks.some((t) => t.estimate !== null)) estimated = true;
       col.cursor = Math.min(col.cursor, Math.max(0, col.tasks.length - 1));
     });
 
@@ -375,7 +378,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       (milestoneOnly === '' ? '' : `  milestone: ${milestoneOnly}`);
     // A narrowed board hides work, so the reason it is narrowed takes the
     // accent: the one thing on the header line that changes what you see.
-    const filterNote = narrowed === '' ? '' : `{${THEME.accent}-fg}${narrowed}{/${THEME.accent}-fg}`;
+    const filterNote = narrowed === '' ? '' : `{${THEME.accent}-fg}${widgetText(narrowed)}{/${THEME.accent}-fg}`;
     // The same function `kadence ready` calls, over the whole board: a filter
     // narrows the columns, not what can be started.
     const ready = readyTasks(state.tasks, {
@@ -385,7 +388,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
     }).length;
     header.setContent(
       ` ${boardHeader({
-        sprint: active === undefined ? null : active.name,
+        sprint: active === undefined ? null : widgetText(active.name),
         open,
         ready,
         decisions: state.decisions.filter((d) => d.supersededBy === null).length,
@@ -440,18 +443,22 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
 
   function columnLabel(col: Column): string {
     const sum = col.tasks.reduce((n, t) => n + (t.estimate ?? 0), 0);
-    return ` ${col.status} ${col.tasks.length}${sum > 0 ? `, ${sum} pt` : ''} `;
+    return ` ${terminalText(col.status)} ${col.tasks.length}${sum > 0 ? `, ${sum} pt` : ''} `;
   }
 
   /** Sizes the columns to the screen: empty ones narrow, the rest sharing what is left. */
   function layout(): void {
-    const labels = columns.map(columnLabel);
+    const capacity = Math.max(1, Math.floor(Number(screen.width) / 22));
+    const first = Math.max(0, focused - capacity + 1);
+    const visible = columns.slice(first, first + capacity);
+    columns.forEach((col) => { col.box.hidden = !visible.includes(col); });
+    const labels = visible.map(columnLabel);
     const widths = columnWidths(
       screen.width as number,
-      columns.map((col, i) => ({ label: labels[i]!, empty: col.tasks.length === 0 })),
+      visible.map((col, i) => ({ label: labels[i]!, empty: col.tasks.length === 0 })),
     );
     let left = 0;
-    columns.forEach((col, i) => {
+    visible.forEach((col, i) => {
       col.box.left = left;
       col.box.width = widths[i]!;
       col.box.setLabel(labels[i]!);
@@ -467,6 +474,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
    */
   function paintColumns(): void {
     columns.forEach((col, i) => {
+      if (col.box.hidden) return;
       const width = col.box.width as number;
       const innerWidth = width - 4;
       const hasFocus = i === focused;
@@ -498,13 +506,13 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
   }
 
   /** Runs an action, reports its message, and reloads the board. */
-  function act(result: string | null): void {
+  function act(result: string | null, follow: string | null = null): void {
     if (result !== null) say(result, THEME.warn);
     else say('');
     // This reload reads whatever arrived behind the prompt too, and the line
     // keeps the action's own result: an error there matters more than news.
     deferredFrom = null;
-    refresh(true);
+    refresh(true, follow);
   }
 
   function prompt(label: string, initial: string, onDone: (value: string) => void): void {
@@ -522,11 +530,12 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       keys: true,
       mouse: true,
     });
-    box.input(label, initial, (_err, value) => {
+    box.input(terminalText(label), terminalText(initial), (_err, value) => {
       box.destroy();
       release();
       screen.render();
       if (typeof value === 'string') onDone(value.trim());
+      if (deferredFrom !== null && !router.isDialogOpen()) liveReload();
     });
   }
 
@@ -553,7 +562,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       mouse: true,
     });
 
-    const fields: Array<{ key: string; label: string; value: () => string; hint: string }> = [
+    const fields: Array<{ key: string; label: string; value: () => string | null; hint: string }> = [
       { key: 'title', label: 'title', value: () => task.title, hint: 'Title:' },
       {
         key: 'description',
@@ -564,10 +573,11 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       { key: 'status', label: 'status', value: () => task.status, hint: `Status (${visibleStatuses().join(', ')}):` },
       { key: 'type', label: 'type', value: () => task.type, hint: 'Type (task, bug, story, epic):' },
       { key: 'priority', label: 'priority', value: () => task.priority, hint: 'Priority (low, normal, high, urgent):' },
-      { key: 'assignee', label: 'assignee', value: () => task.assignee ?? '—', hint: 'Assignee (or "none"):' },
-      { key: 'estimate', label: 'estimate', value: () => (task.estimate === null ? '—' : String(task.estimate)), hint: 'Estimate in points:' },
-      { key: 'due', label: 'due', value: () => task.due ?? '—', hint: 'Due date YYYY-MM-DD (empty clears):' },
-      { key: 'labels', label: 'labels', value: () => (task.labels.length > 0 ? task.labels.join(', ') : '—'), hint: 'Labels, comma separated:' },
+      { key: 'assignee', label: 'assignee', value: () => task.assignee, hint: 'Assignee (or "none"):' },
+      { key: 'estimate', label: 'estimate', value: () => (task.estimate === null ? null : String(task.estimate)), hint: 'Estimate in points:' },
+      { key: 'start', label: 'start', value: () => task.start, hint: 'Start date YYYY-MM-DD (empty clears):' },
+      { key: 'due', label: 'due', value: () => task.due, hint: 'Due date YYYY-MM-DD (empty clears):' },
+      { key: 'labels', label: 'labels', value: () => (task.labels.length > 0 ? task.labels.join(', ') : null), hint: 'Labels, comma separated:' },
     ];
 
     /**
@@ -622,11 +632,15 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
     });
 
     function paintFields(): void {
+      const count = rows().length;
+      cursor = Math.min(cursor, count - 1);
+      list.height = Math.max(1, Math.min(count, Number(box.height) - 6));
+      info.top = Number(list.height) + 1;
       // Selection is drawn, not delegated: this list is display-only.
       list.setItems(
         rows().map((row, i) =>
           row.kind === 'field'
-            ? renderField(fields[row.index]!.label, fields[row.index]!.value(), i === cursor)
+            ? renderField(fields[row.index]!.label, fields[row.index]!.value() ?? '—', i === cursor)
             : renderField(
                 `  ${row.n}.`,
                 `[${task.criteria.find((c) => c.n === row.n)?.waived ? '-' : task.criteria.find((c) => c.n === row.n)?.checked === true ? 'x' : ' '}] ${
@@ -637,16 +651,18 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
         ),
       );
 
+      list.scrollTo(cursor);
+
       const extra = [
         task.blockedBy.length > 0 ? `{red-fg}blocked by ${task.blockedBy.length} task(s){/}` : '',
         task.parent !== null ? '{gray-fg}has a parent{/}' : '',
         task.loggedHours > 0 ? `{gray-fg}logged ${task.loggedHours.toFixed(1)}h{/}` : '',
         '',
         task.description !== null && task.description.includes('\n')
-          ? `{gray-fg}${task.description.split('\n').slice(1).join('\n')}{/}`
+          ? `{gray-fg}${widgetText(task.description.split('\n').slice(1).join('\n'))}{/}`
           : '',
         task.comments.length > 0 ? `{bold}comments (${task.comments.length}){/bold}` : '',
-        ...task.comments.map((c) => `  {gray-fg}${c.author}:{/} ${c.text}`),
+        ...task.comments.map((c) => `  {gray-fg}${widgetText(c.author)}:{/} ${widgetText(c.text)}`),
       ].filter((l) => l !== '');
 
       info.setContent(extra.join('\n'));
@@ -658,6 +674,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
             ['↑↓', 'field'],
             ['enter', 'edit'],
             ...(task.criteria.length > 0 ? [['space', 'check criterion'] as const] : []),
+            ['PgUp/Dn', 'scroll notes'],
             ['e', 'description in $EDITOR'],
           ],
           (box.width as number) - 4,
@@ -667,6 +684,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
     }
 
     paintFields();
+    box.on('resize', () => setImmediate(() => { if (!box.detached) paintFields(); }));
 
     const release = router.push((event) => onDetailKey(event));
     const close = (): void => {
@@ -706,6 +724,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
         cursor = moveCursor(cursor, 1, rows().length);
         return paintFields();
       }
+      if (isScrollKey(event)) return scrollDialog(info, event);
       if (ch === ' ' || name === 'space') {
         const row = rows()[cursor];
         if (row === undefined || row.kind !== 'criterion') return;
@@ -736,7 +755,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
         // this field always goes to the editor.
         if (field.key === 'description') return editDescription();
 
-        prompt(field.hint, field.value() === '—' ? '' : field.value(), (value) => {
+        prompt(field.hint, field.value() ?? '', (value) => {
           const result = callbacks.setField(task.id, field.key, value);
           if (result !== null) say(result);
           reloadTask();
@@ -744,6 +763,19 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       }
     }
 
+    screen.render();
+  }
+
+  function scrollDialog(box: blessed.Widgets.BoxElement, event: KeyEvent): void {
+    const page = Math.max(1, Number(box.height) - 2);
+    switch (event.name) {
+      case 'home': box.setScrollPerc(0); break;
+      case 'end': box.setScrollPerc(100); break;
+      case 'pageup': box.scroll(-page); break;
+      case 'pagedown': box.scroll(page); break;
+      case 'up': box.scroll(-1); break;
+      case 'down': box.scroll(1); break;
+    }
     screen.render();
   }
 
@@ -825,7 +857,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
     });
 
     const release = router.push((event) => {
-      if (isScrollKey(event)) return;
+      if (isScrollKey(event)) return scrollDialog(box, event);
       release();
       box.destroy();
       refresh();
@@ -866,11 +898,11 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       tags: true,
       scrollable: true,
       mouse: true,
-      content: body + hint,
+      content: widgetText(body) + hint,
     });
 
     const release = router.push((event) => {
-      if (isScrollKey(event)) return;
+      if (isScrollKey(event)) return scrollDialog(box, event);
 
       const action = actions.find((a) => a.key === event.ch);
       release();
@@ -932,9 +964,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       const delta = ch === ']' ? 1 : -1;
       const target = columns[focused + delta];
       if (target === undefined) return;
-      act(callbacks.move(task.id, target.status));
-      focused += delta;
-      return refresh();
+      return act(callbacks.move(task.id, target.status), task.id);
     }
 
     if (ch === 'm') {
@@ -1100,19 +1130,25 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
 
   let dragging: { task: Task; from: number } | null = null;
 
-  columns.forEach(() => undefined); // columns are built in refresh()
+  function columnAt(x: number, y: number): number {
+    return columns.findIndex(({ box }) => {
+      const left = Number(box.left);
+      const top = Number(box.top);
+      return !box.hidden && x >= left && x < left + Number(box.width)
+        && y > top && y < top + Number(box.height) - 1;
+    });
+  }
 
   screen.on('mousedown', (data: { x: number; y: number }) => {
     if (router.isDialogOpen()) return;
-    const index = columns.findIndex((c) => {
-      const left = c.box.left as number;
-      return data.x >= left && data.x < left + (c.box.width as number);
-    });
+    const index = columnAt(data.x, data.y);
     if (index === -1) return;
 
     focused = index;
     const col = columns[index]!;
-    const row = data.y - (col.box.top as number) - 1;
+    const y = data.y - Number(col.box.top) - 1;
+    if (y < 0 || y >= Number(col.list.height)) return;
+    const row = y + col.list.childBase;
     const task = col.tasks[row];
     if (task !== undefined) {
       col.cursor = row;
@@ -1123,15 +1159,10 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
 
   screen.on('mouseup', (data: { x: number; y: number }) => {
     if (router.isDialogOpen() || dragging === null) return;
-    const target = columns.findIndex((c) => {
-      const left = c.box.left as number;
-      return data.x >= left && data.x < left + (c.box.width as number);
-    });
+    const target = columnAt(data.x, data.y);
 
     if (target !== -1 && target !== dragging.from) {
-      act(callbacks.move(dragging.task.id, columns[target]!.status));
-      focused = target;
-      refresh();
+      act(callbacks.move(dragging.task.id, columns[target]!.status), dragging.task.id);
     }
     dragging = null;
   });
