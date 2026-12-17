@@ -2,7 +2,22 @@
 
 ## [Unreleased]
 
+## [0.12.2] — 2026-12-17
+
+### Security
+
+- The CLI and terminal board filter control characters in displayed text.
+  Board exports escape Markdown and HTML in table cells and check that
+  paths stay inside the repository when following symbolic links.
+- External editors receive the temporary filename as a quoted argument.
+  The npm lockfile includes dependency security updates.
+
 ### Fixed
+
+- The terminal board keeps the focused column visible on narrow screens.
+  Task details scroll, and the field editor supports start and due dates.
+- Task creation and editing validate dates and reject negative or non-finite
+  estimates. Compaction preserves archives containing unfamiliar events.
 
 - Cold starts build the cache fingerprint while reading the journal. Large
   journals can read several files in parallel, and archived events are
