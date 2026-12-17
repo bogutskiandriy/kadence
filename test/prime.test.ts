@@ -15,7 +15,8 @@ import {
 } from '../src/cli/commands/sprint.js';
 import { runPrime, LOOSE_EVENTS_HINT } from '../src/cli/commands/prime.js';
 import { createUlid } from '../src/core/ulid.js';
-import { compact } from '../src/core/store.js';
+import { append, compact, readAll } from '../src/core/store.js';
+import type { FlowEvent } from '../src/core/event.js';
 import { runDocAdd } from '../src/cli/commands/doc.js';
 
 /**
@@ -43,8 +44,16 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-/** A repository with something of everything — the worst case for length. */
+// Create the busy journal through the real commands once. Replay only its
+// events into each fresh repository, never another test's cache or edits.
+let busyEvents: FlowEvent[] | undefined;
+
 function busyRepo(): void {
+  if (busyEvents !== undefined) {
+    for (const event of busyEvents) append(dir, event);
+    return;
+  }
+
   runSprintCreate(dir, env, 'Sprint 1');
   runSprintEdit(dir, env, 'Sprint 1', { startDate: '2026-09-01', endDate: '2026-09-14' });
   runSprintStart(dir, env, 'Sprint 1');
@@ -61,6 +70,7 @@ function busyRepo(): void {
   for (let i = 1; i <= 4; i++) {
     runDocAdd(dir, env, `Document number ${i} with a long title`, { body: 'text', task: 'KAD-1' });
   }
+  busyEvents = readAll(dir).events;
 }
 
 describe('runPrime on a long journal', () => {

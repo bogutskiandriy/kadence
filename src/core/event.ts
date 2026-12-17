@@ -175,7 +175,12 @@ export function parse(line: string): ParseResult {
     return { event: null, error: `unreadable JSON: ${(err as Error).message}`, unknownType: false };
   }
 
-  raw = normalizeDescription(raw);
+  return decodeEvent(raw);
+}
+
+/** Archives already contain decoded JSON values. Apply the same checks without a second JSON round trip. */
+export function decodeEvent(value: unknown): ParseResult {
+  const raw = normalizeDescription(value);
   const bad = validate(raw);
 
   // The only fault is an unknown type: the event is structurally intact,

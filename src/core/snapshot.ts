@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, renameSync, readdirSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { dataDir, eventsDir, readAll } from './store.js';
+import { dataDir, eventsDir, readAll, type JournalFingerprint } from './store.js';
 import { project, type ProjectState } from './projection.js';
 
 /**
@@ -91,20 +91,19 @@ export interface LoadResult {
  * events, against 200 for reading the journal itself.
  */
 export function loadOrBuild(root: string, currentActor?: string): LoadResult {
-  const fingerprint = scanFingerprint(eventsDir(root));
   const cached = readSnapshot(root);
-
   if (
     cached !== null &&
     cached.version === SNAPSHOT_VERSION &&
-    cached.lastEventId === fingerprint.lastEventId &&
-    cached.eventCount === fingerprint.count &&
-    cached.eventBytes === fingerprint.bytes
+    matches(cached, scanFingerprint(eventsDir(root)))
   ) {
     return { state: cached.state, fromCache: true, incomingEvents: 0, health: cached.health };
   }
 
+  // A full read already has every filename and its contents. Use that same
+  // view for the cache, avoiding a separate stat per file on cold starts.
   const read = readAll(root);
+  const { fingerprint } = read;
   const state = project(read.events);
   const health: JournalHealth = {
     corrupted: read.corrupted.length,
@@ -166,20 +165,18 @@ export interface RebuildResult {
  * cache was telling the truth, not only whether it looked current.
  */
 export function rebuild(root: string): RebuildResult {
-  const fingerprint = scanFingerprint(eventsDir(root));
   const cached = readSnapshot(root);
+  const read = readAll(root);
+  const { fingerprint } = read;
   const before: CacheStanding =
     cached === null
       ? 'missing'
       : cached.version !== SNAPSHOT_VERSION
         ? 'outdated'
-        : cached.lastEventId === fingerprint.lastEventId &&
-            cached.eventCount === fingerprint.count &&
-            cached.eventBytes === fingerprint.bytes
+        : matches(cached, fingerprint)
           ? 'fresh'
           : 'stale';
 
-  const read = readAll(root);
   const state = project(read.events);
   // Compared as JSON because the cache is JSON: whatever does not survive a
   // round trip is not something the cache could have served either.
@@ -203,27 +200,10 @@ export function rebuild(root: string): RebuildResult {
   return { before, agreed, written, read, state };
 }
 
-interface Fingerprint {
-  lastEventId: string;
-  count: number;
-  /**
-   * Total bytes across every event file.
-   *
-   * Names alone answer "was anything added or removed", which is all an
-   * append-only journal of immutable files should ever need. It is not all that
-   * happens to files: a truncated write, a damaged disk, or the `git checkout
-   * .kadence/` that the corruption warning itself tells you to run all change
-   * content while leaving every name in place. Without this, that remedy does
-   * not invalidate the cache, so the command that told you to run it keeps
-   * serving the state from before you did.
-   *
-   * It costs one `statSync` per file. ADR-005 declined that on the cost of a
-   * cold walk — 11 ms of names against 34 with sizes, on files just written.
-   * Warm, which is every call that matters, the inodes are already in the
-   * operating system's cache and the whole scan is 5 ms at 10k events. The
-   * measurement that rejected this was of the wrong run.
-   */
-  bytes: number;
+function matches(cached: Snapshot, fingerprint: JournalFingerprint): boolean {
+  return cached.lastEventId === fingerprint.lastEventId &&
+    cached.eventCount === fingerprint.count &&
+    cached.eventBytes === fingerprint.bytes;
 }
 
 /**
@@ -233,7 +213,7 @@ interface Fingerprint {
  * the middle, leaving the maximum unchanged while the state differs. Hence the
  * count as well — and the byte total, for the changes that leave both alone.
  */
-function scanFingerprint(dir: string): Fingerprint {
+function scanFingerprint(dir: string): JournalFingerprint {
   let lastEventId = '';
   let count = 0;
   let bytes = 0;

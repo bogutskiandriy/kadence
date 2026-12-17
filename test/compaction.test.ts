@@ -89,6 +89,17 @@ describe('compact', () => {
     expect(existsSync(join(monthDir, '01ZZZZZZZZZZZZZZZZZZZZZZZZ.json'))).toBe(true);
   });
 
+  it('preserves the original archive if it contains an unfamiliar event', () => {
+    append(root, at('2026-01'));
+    mkdirSync(archiveDir(root), { recursive: true });
+    const target = join(archiveDir(root), '2026-01.json');
+    const original = JSON.stringify([at('2026-01'), { ...at('2026-01'), type: 'future.event' }]);
+    writeFileSync(target, original);
+    expect(compact(root, '2026-09').skipped).toEqual([target]);
+    expect(readFileSync(target, 'utf8')).toBe(original);
+    expect(existsSync(join(eventsDir(root), '2026-01'))).toBe(true);
+  });
+
   it('loses no events', () => {
     for (let i = 0; i < 5; i++) append(root, at('2026-01'));
     append(root, at('2026-09'));
@@ -140,6 +151,23 @@ describe('compact', () => {
     const events = readAll(root).events;
     expect(events).toHaveLength(2);
     expect(events.some((e) => e.id === old.id)).toBe(true);
+  });
+
+  it('validates each archived value and restores multiline fields just like loose files', () => {
+    const task = at('2026-01');
+    const batch = [
+      { ...task, data: { description: ['First', '', 'Last'] } },
+      { ...at('2026-01'), type: 'future.event' },
+      { ...at('2026-01'), actor: '' },
+    ];
+    mkdirSync(archiveDir(root), { recursive: true });
+    const path = join(archiveDir(root), '2026-01.json');
+    writeFileSync(path, JSON.stringify(batch));
+
+    const read = readAll(root);
+    expect(read.events).toEqual([{ ...task, data: { description: 'First\n\nLast' } }]);
+    expect(read.unknownTypes).toBe(1);
+    expect(read.corrupted).toEqual([path]);
   });
 
   it('a damaged archive does not hide the rest of the journal', () => {
