@@ -1,5 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
+
+const PERFORMANCE_FILE = 'test/perf.test.ts';
 
 test('Windows CI shards all tests except the independently scheduled performance file', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
@@ -28,11 +32,30 @@ test('Windows CI shards all tests except the independently scheduled performance
   expect(testSteps).toEqual(expect.arrayContaining([
     {
       condition: "matrix.shard != 'perf'",
-      args: [...runOptions, '--shard=${{ matrix.shard }}/8', '--exclude=test/perf.test.ts'].sort(),
+      args: [...runOptions, '--shard=${{ matrix.shard }}/8', `--exclude=${PERFORMANCE_FILE}`].sort(),
     },
     {
       condition: "matrix.shard == 'perf'",
-      args: [...runOptions, 'test/perf.test.ts'].sort(),
+      args: [...runOptions, PERFORMANCE_FILE].sort(),
     },
   ]));
+});
+
+test('Vitest discovers each file in exactly one Windows test group', () => {
+  const vitest = fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url));
+  const cwd = new URL('../', import.meta.url);
+  const listFiles = (...args: string[]) => execFileSync(
+    process.execPath,
+    [vitest, 'list', '--filesOnly', ...args],
+    { cwd, encoding: 'utf8' },
+  ).trim().split(/\r?\n/).map((file) => file.replaceAll('\\', '/'));
+
+  const performanceFiles = listFiles(PERFORMANCE_FILE);
+  expect(performanceFiles, 'The performance filter must select only the root performance file').toEqual([
+    PERFORMANCE_FILE,
+  ]);
+
+  const combinedFiles = [...listFiles(`--exclude=${PERFORMANCE_FILE}`), ...performanceFiles];
+  expect(new Set(combinedFiles).size).toBe(combinedFiles.length);
+  expect(combinedFiles.sort()).toEqual(listFiles().sort());
 });

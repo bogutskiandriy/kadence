@@ -162,12 +162,16 @@ describe('init --hooks', () => {
   it('prompt hook is silent and exits 0 on a machine without kadence', () => {
     // It runs on every prompt. The install hint belongs to the session-start
     // hook, once; repeating it on every turn would be noise.
+    // The missing command exits without reading stdin, even for a prompt
+    // larger than a pipe can buffer.
+    const input = JSON.stringify({ prompt: 'why '.repeat(512 * 1024) });
     const r = runPosixHook(installedPromptHook(), {
       cwd: dir,
-      input: '{"prompt":"why"}',
+      input,
     });
     expect(r.status).toBe(0);
     expect(r.stdout).toBe('');
+    expect(r.stderr).toBe('');
   });
 
   it('prompt hook never blocks a prompt when an older kadence does not know the command', () => {
@@ -178,7 +182,14 @@ describe('init --hooks', () => {
     mkdirSync(bin);
     writeFileSync(
       join(bin, 'kadence'),
-      '#!/bin/sh\necho "$*" > ./called-with\necho \'Unknown command "hook".\' >&2\nexit 2\n',
+      [
+        '#!/bin/sh',
+        'IFS= read -r prompt',
+        'printf "%s\\n%s" "$*" "$prompt" > ./called-with',
+        'echo \'Unknown command "hook".\' >&2',
+        'exit 2',
+        '',
+      ].join('\n'),
       { encoding: 'utf8', mode: 0o755 },
     );
     const r = runPosixHook(installedPromptHook(), {
@@ -189,7 +200,7 @@ describe('init --hooks', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toBe('');
     expect(r.stderr).toBe('');
-    expect(readFileSync(join(dir, 'called-with'), 'utf8').trim()).toBe('hook prompt');
+    expect(readFileSync(join(dir, 'called-with'), 'utf8').split(/\r?\n/)).toEqual(['hook prompt', '{"prompt":"why"}']);
   });
 
   it('refuses to rewrite a settings file it cannot parse', () => {
