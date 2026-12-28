@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
 import { runTaskAdd, runTaskShow, runTaskDoc } from '../src/cli/commands/task.js';
 import { runDecisionAdd, runDecisionShow } from '../src/cli/commands/decision.js';
+import { append } from '../src/core/store.js';
+import { ulid } from '../src/core/ulid.js';
 
 let dir: string;
 const env = {} as NodeJS.ProcessEnv;
@@ -50,6 +52,30 @@ describe('a task carries the documents that explain it', () => {
     runTaskDoc(dir, env, 'KAD-1', 'A.md');
 
     expect(shown()['docs']).toEqual(['A.md', 'B.md']);
+  });
+
+  it('reuses an existing native Windows link when creating the document', () => {
+    const legacy = 'docs\\design.md';
+    append(dir, {
+      id: ulid(),
+      entity: shown().id as string,
+      type: 'task.doc_linked',
+      actor: 'ana@example.com',
+      ts: new Date().toISOString(),
+      source: 'human',
+      data: { path: legacy },
+    });
+
+    const result = runTaskDoc(dir, env, 'KAD-1', 'docs/design.md', true);
+
+    expect(result.ok, result.message).toBe(true);
+    expect(result.data).toMatchObject({ created: true, doc: 'docs/design.md' });
+    expect(readFileSync(join(dir, 'docs', 'design.md'), 'utf8')).toContain('# Fix login');
+    const windows = process.platform === 'win32';
+    const task = shown();
+    expect(task.docs).toEqual(windows ? [legacy] : [legacy, 'docs/design.md']);
+    const history = task.history as { type: string }[];
+    expect(history.filter((event) => event.type === 'task.doc_linked')).toHaveLength(windows ? 1 : 2);
   });
 
   it('is an empty array when nothing is linked, so an agent need not branch', () => {

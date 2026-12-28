@@ -1375,9 +1375,9 @@ export function runTaskDoc(
   }
   const resolved = repoRelative(ctx.root, path, 'kadence task doc KAD-1 docs/design.md');
   if ('exitCode' in resolved) return resolved;
-  const { full } = resolved;
+  const { full, rel: nativeRel } = resolved;
   // The journal path travels between platforms; filesystem access stays native.
-  const rel = resolved.rel.split(sep).join('/');
+  const rel = nativeRel.split(sep).join('/');
 
   // Missing is a warning, not a refusal: the file may arrive in a later commit
   // or live on another branch.
@@ -1394,15 +1394,19 @@ export function runTaskDoc(
     created = true;
   }
 
-  append(ctx.root, {
-    id: ulid(),
-    type: 'task.doc_linked',
-    entity: task.id,
-    actor: ctx.actor,
-    ts: new Date().toISOString(),
-    source: ctx.source,
-    data: { path: rel },
-  });
+  // Older Windows versions recorded the native path. Reuse that link when
+  // Windows resolves both spellings to the same path.
+  if (rel === nativeRel || !task.docs.includes(nativeRel)) {
+    append(ctx.root, {
+      id: ulid(),
+      type: 'task.doc_linked',
+      entity: task.id,
+      actor: ctx.actor,
+      ts: new Date().toISOString(),
+      source: ctx.source,
+      data: { path: rel },
+    });
+  }
 
   return {
     ok: true,

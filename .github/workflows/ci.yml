@@ -178,13 +178,15 @@ jobs:
       - run: npm test -- --testTimeout=30000 test/package.test.ts test/reference.test.ts test/install-smoke.test.ts
 
   windows-suite:
-    name: Windows full suite (${{ matrix.shard }}/8)
+    name: ${{ matrix.shard == 'perf' && 'Windows performance' || format('Windows full suite ({0}/8)', matrix.shard) }}
     runs-on: windows-latest
 
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        include:
+          - shard: perf
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -203,9 +205,15 @@ jobs:
           git config --global user.name "CI"
 
       - name: Tests
+        if: matrix.shard != 'perf'
         env:
           KADENCE_TEST_GIT_BASH: 'C:\Program Files\Git\bin\bash.exe'
-        run: npm test -- --shard=${{ matrix.shard }}/8 --testTimeout=30000 --hookTimeout=30000 --reporter=verbose
+        run: npm test -- --shard=${{ matrix.shard }}/8 --exclude=test/perf.test.ts --testTimeout=30000 --hookTimeout=30000 --reporter=verbose
+
+      # Give the performance budgets a runner without other Vitest workers competing for CPU.
+      - name: Performance tests
+        if: matrix.shard == 'perf'
+        run: npm test -- test/perf.test.ts --testTimeout=30000 --hookTimeout=30000 --reporter=verbose
 
   install:
     needs: package
