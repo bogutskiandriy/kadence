@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, readdirSync, statSync } from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 
 /**
  * Several agents writing at once lose nothing (KAD-62).
@@ -18,6 +19,7 @@ import { join, resolve } from 'node:path';
 
 const CLI = resolve('dist/cli.js');
 const env = { ...process.env, KADENCE_SOURCE: 'agent', NO_COLOR: '1' };
+const runCli = promisify(execFile);
 let root: string;
 let main: string;
 
@@ -28,15 +30,12 @@ const kadence = (cwd: string, ...args: string[]) =>
 /** Runs `count` writers at once in `cwd`, each adding `each` tasks. */
 function writers(cwd: string, tag: string, count: number, each: number): Promise<void[]> {
   return Promise.all(
-    Array.from({ length: count }, (_, w) =>
-      new Promise<void>((done, fail) => {
-        // One shell loop per writer, so the processes really overlap.
-        const script = Array.from({ length: each }, (_, i) =>
-          `node "${CLI}" task add "${tag} writer ${w} task ${i}" >/dev/null`).join(' && ');
-        const child = spawn('sh', ['-c', script], { cwd, env, stdio: 'ignore' });
-        child.on('exit', (code) => (code === 0 ? done() : fail(new Error(`${tag} writer ${w} exited ${code}`))));
-      }),
-    ),
+    Array.from({ length: count }, async (_, writer) => {
+      // Each writer issues sequential commands while the writers run concurrently.
+      for (let task = 0; task < each; task++) {
+        await runCli(process.execPath, [CLI, 'task', 'add', `${tag} writer ${writer} task ${task}`], { cwd, env });
+      }
+    }),
   );
 }
 
@@ -50,7 +49,7 @@ const eventFiles = (dir: string): number =>
   }, 0);
 
 beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), 'kadence-parallel-'));
+  root = mkdtempSync(join(tmpdir(), 'kadence parallel & writers-'));
   main = join(root, 'main');
   execFileSync('git', ['init', '-q', '-b', 'main', main]);
   git(main, 'config', 'user.email', 'agent@example.com');

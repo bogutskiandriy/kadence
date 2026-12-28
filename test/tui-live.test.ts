@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { journalSignature, describeChanges, locateTask, watchJournal } from '../src/tui/live.js';
 import { createUlid } from '../src/core/ulid.js';
 import { project } from '../src/core/projection.js';
@@ -241,6 +241,6 @@ describe('the live board stays off the fast path', () => {
     walk(resolve('dist'));
     const holding = files.filter((f) => readFileSync(f, 'utf8').includes('Updated from the journal'));
     expect(holding.length).toBe(1);
-    expect(holding[0]).toMatch(/\/board-[^/]*\.js$/);
+    expect(basename(holding[0]!)).toMatch(/^board-.+\.js$/);
   });
 });

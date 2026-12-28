@@ -1,11 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
 import { runDocAdd, runDocShow, runDocEditInEditor } from '../src/cli/commands/doc.js';
 import { editText, type EditorResult } from '../src/cli/editor.js';
+import { nodeEditor } from './setup/editor.js';
 
 /**
  * `doc edit` with no text opens $EDITOR for a person (KAD-39).
@@ -22,32 +23,43 @@ const env = {} as NodeJS.ProcessEnv;
 const BODY = '# Auth\n\nSessions live in a cookie.\n\n## Redirects\n\nSafari drops it on a 302.';
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'kadence-doc-editor-'));
+  dir = mkdtempSync(join(tmpdir(), "kadence doc & edits (test) 'quoted'-"));
   execFileSync('git', ['init', '-q'], { cwd: dir });
   execFileSync('git', ['config', 'user.email', 'tester@example.com'], { cwd: dir });
   runInit(dir, 'dev', { hooks: false });
   runDocAdd(dir, env, 'How login works', { body: BODY });
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const bodyNow = () => (runDocShow(dir, env, 'DOC-1').data!['document'] as { body: string }).body;
 
 describe('editText for a document', () => {
   it('keeps Markdown headings: only its own hint is removed', () => {
     // An editor that saves without touching anything.
-    const r = editText({ EDITOR: 'true' }, BODY, 'Editing DOC-1.', { markdown: true });
+    const r = editText({ EDITOR: nodeEditor('-e', 'process.exit(0)', '--') }, BODY, 'Editing DOC-1.', { markdown: true });
     expect(r.error).toBeNull();
     expect(r.text).toBe(BODY);
   });
 
-  it('removes the hint even when the person edited around it', () => {
-    const script = join(dir, 'append.sh');
-    writeFileSync(script, '#!/bin/sh\nprintf "\\nA new line.\\n" >> "$1"\n');
-    chmodSync(script, 0o755);
-    const r = editText({ EDITOR: script }, BODY, 'Editing DOC-1.', { markdown: true });
-    expect(r.text).toContain('# Auth');
-    expect(r.text).toContain('A new line.');
-    expect(r.text).not.toMatch(/Editing DOC-1|empty file to abort/);
+  it('reads a CRLF replacement saved by an editor with configured flags', () => {
+    const temp = join(dir, 'scratch $HOME %PATH%');
+    mkdirSync(temp);
+    for (const name of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(name, temp);
+    const script = join(dir, 'replace.cjs');
+    writeFileSync(script, `
+const { readFileSync, renameSync, writeFileSync } = require('node:fs');
+if (!process.execArgv.includes('--no-warnings') || process.argv.length !== 3) process.exit(2);
+const file = process.argv[2];
+const saved = readFileSync(file, 'utf8') + '\\n<!-- keep me -->\\nA new line.\\n';
+writeFileSync(file + '.new', saved.replace(/\\n/g, '\\r\\n'));
+renameSync(file + '.new', file);
+`);
+    const r = editText({ EDITOR: nodeEditor('--no-warnings', script) }, BODY, 'Editing DOC-1.', { markdown: true });
+    expect(r.error).toBeNull();
+    expect(r.text).toBe(`${BODY}\n<!-- keep me -->\nA new line.`);
   });
 });
 
@@ -93,10 +105,10 @@ describe('runDocEditInEditor', () => {
 
 describe('kadence doc edit without text, as a process', () => {
   it('without a terminal, says how to pass the text instead of hanging', () => {
-    const r = spawnSync('node', [resolve('dist/cli.js'), 'doc', 'edit', 'DOC-1'], {
+    const r = spawnSync(process.execPath, [resolve('dist/cli.js'), 'doc', 'edit', 'DOC-1'], {
       cwd: dir,
       encoding: 'utf8',
-      env: { ...process.env, KADENCE_SOURCE: '', EDITOR: 'true' },
+      env: { ...process.env, KADENCE_SOURCE: '', EDITOR: nodeEditor('-e', 'process.exit(99)', '--') },
       timeout: 10_000,
     });
     expect(r.status).toBe(2);

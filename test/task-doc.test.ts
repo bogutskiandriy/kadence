@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
 import { runTaskAdd, runTaskShow, runTaskDoc } from '../src/cli/commands/task.js';
-import { runDecisionAdd } from '../src/cli/commands/decision.js';
+import { runDecisionAdd, runDecisionShow } from '../src/cli/commands/decision.js';
 
 let dir: string;
 const env = {} as NodeJS.ProcessEnv;
@@ -30,6 +30,16 @@ describe('a task carries the documents that explain it', () => {
 
     expect(r.ok, r.message).toBe(true);
     expect(shown()['docs']).toEqual(['DESIGN.md']);
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves a literal backslash in a POSIX filename', () => {
+    const path = 'docs/design\\notes.md';
+    const r = runTaskDoc(dir, env, 'KAD-1', path, true);
+
+    expect(r.ok, r.message).toBe(true);
+    expect(r.data?.doc).toBe(path);
+    expect(shown().docs).toEqual([path]);
+    expect(existsSync(join(dir, path))).toBe(true);
   });
 
   it('links several, without duplicating one linked twice', () => {
@@ -87,6 +97,18 @@ describe('a task carries the documents that explain it', () => {
 });
 
 describe('a task carries the decisions made about it', () => {
+  it('records decision documents with forward slashes', () => {
+    const path = join('docs', 'design.md');
+    mkdirSync(join(dir, 'docs'));
+    writeFileSync(join(dir, path), '# Design');
+    const r = runDecisionAdd(dir, env, 'Use the new design', { why: 'It reduces steps.', docs: [path] });
+
+    expect(r.ok, r.message).toBe(true);
+    expect(r.warnings).toEqual([]);
+    const shown = runDecisionShow(dir, env, 'DEC-1');
+    expect(shown.data?.decision).toMatchObject({ docs: ['docs/design.md'] });
+  });
+
   it('surfaces current decisions in task show', () => {
     runDecisionAdd(dir, env, 'Session cookie stays', { why: 'The redirect drops it.', task: 'KAD-1' });
 
@@ -153,14 +175,16 @@ describe('superseding must not detach the reasoning from the work', () => {
 });
 
 describe('task doc add — create and link', () => {
-  it('creates the file from a template and records the link in one call', () => {
+  it('creates the template at a native path and records the link with forward slashes', () => {
     runTaskAdd(dir, env, 'Design the fold', {});
-    const r = runTaskDoc(dir, env, 'KAD-2', 'docs/design.md', true);
+    const path = join('docs', 'design.md');
+    const r = runTaskDoc(dir, env, 'KAD-2', path, true);
     expect(r.ok).toBe(true);
-    expect(r.message).toMatch(/Created/);
+    expect(r.message).toContain('Created docs/design.md');
     expect(r.data!['created']).toBe(true);
+    expect(r.data!['doc']).toBe('docs/design.md');
 
-    const written = readFileSync(join(dir, 'docs', 'design.md'), 'utf8');
+    const written = readFileSync(join(dir, path), 'utf8');
     expect(written).toContain('# Design the fold');
     expect(written).toContain('KAD-2');
 

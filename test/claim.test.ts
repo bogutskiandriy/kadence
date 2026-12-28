@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { project } from '../src/core/projection.js';
 import type { FlowEvent, EventType } from '../src/core/event.js';
 import { createUlid } from '../src/core/ulid.js';
@@ -404,11 +404,11 @@ describe('claimant', () => {
     runTaskAdd(dir, {} as NodeJS.ProcessEnv, 'First', {});
     execFileSync('git', ['add', '-A'], { cwd: dir });
     execFileSync('git', ['commit', '-q', '-m', 'journal'], { cwd: dir });
-    const wt = join(dir, '..', `${dir.split('/').pop()}-wt-blue`);
+    const wt = join(dir, '..', `${basename(dir)}-wt-blue`);
     execFileSync('git', ['worktree', 'add', '-q', wt], { cwd: dir });
     try {
       const r = runTaskClaim(wt, { KADENCE_SOURCE: 'agent' } as NodeJS.ProcessEnv, 'KAD-1', {});
-      const name = wt.split('/').pop()!;
+      const name = basename(wt);
       expect((r.data!['task'] as { claimedBy: string }).claimedBy).toBe(`tester@example.com#${name}`);
     } finally {
       rmSync(wt, { recursive: true, force: true });
@@ -420,7 +420,7 @@ describe('claimant', () => {
     runTaskAdd(dir, {} as NodeJS.ProcessEnv, 'Second', {});
     execFileSync('git', ['add', '-A'], { cwd: dir });
     execFileSync('git', ['commit', '-q', '-m', 'journal'], { cwd: dir });
-    const wt = join(dir, '..', `${dir.split('/').pop()}-wt-red`);
+    const wt = join(dir, '..', `${basename(dir)}-wt-red`);
     execFileSync('git', ['worktree', 'add', '-q', wt], { cwd: dir });
     try {
       const human = runTaskClaim(wt, {} as NodeJS.ProcessEnv, 'KAD-1', {});

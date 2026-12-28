@@ -15,6 +15,7 @@ import {
   runTaskComment,
 } from '../src/cli/commands/task.js';
 import { editText, canUseEditor } from '../src/cli/editor.js';
+import { nodeEditor } from './setup/editor.js';
 
 let dir: string;
 const env = {} as NodeJS.ProcessEnv;
@@ -162,18 +163,19 @@ describe('task comment', () => {
 
 describe('editor', () => {
   it('strips comment lines and returns the body', () => {
-    const r = editText({ EDITOR: 'true' } as NodeJS.ProcessEnv, 'Kept text', 'hint');
-    expect(r.text).toBe('Kept text');
+    const r = editText({ EDITOR: nodeEditor('-e', 'process.exit(0)', '--') }, 'Kept text\r\n# Comment\r\nNext line', 'hint');
+    expect(r.text).toBe('Kept text\nNext line');
     expect(r.error).toBeNull();
   });
 
   it('treats an empty buffer as abort', () => {
-    const r = editText({ EDITOR: 'true' } as NodeJS.ProcessEnv, '', 'hint');
+    const r = editText({ EDITOR: nodeEditor('-e', 'process.exit(0)', '--') }, '', 'hint');
     expect(r.text).toBeNull();
+    expect(r.error).toBeNull();
   });
 
   it('reports a failing editor with a way to fix it', () => {
-    const r = editText({ EDITOR: 'false' } as NodeJS.ProcessEnv, 'text', 'hint');
+    const r = editText({ EDITOR: nodeEditor('-e', 'process.exit(1)', '--') }, 'text', 'hint');
     expect(r.text).toBeNull();
     expect(r.error).toMatch(/EDITOR=/);
   });

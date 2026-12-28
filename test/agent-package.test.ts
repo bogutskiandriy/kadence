@@ -20,8 +20,10 @@ const SCRIPT = join(ROOT, 'scripts/agent-package.mjs');
 const PLUGIN = join(ROOT, 'agents/kadence/claude-plugin/.claude-plugin/plugin.json');
 const ICON = 'agents/kadence/icon.png';
 const PLUGIN_ICON = 'agents/kadence/claude-plugin/.claude-plugin/icon.png';
-const PLUGIN_SKILL = join(ROOT, 'agents/kadence/claude-plugin/skills/kadence/SKILL.md');
-const CURSOR = join(ROOT, 'agents/kadence/cursor/kadence.mdc');
+const PLUGIN_SKILL = 'agents/kadence/claude-plugin/skills/kadence/SKILL.md';
+const CURSOR = 'agents/kadence/cursor/kadence.mdc';
+
+const readSkill = () => readFileSync(SKILL, 'utf8').replace(/\r\n/g, '\n');
 
 let schemaCommands: string[] = [];
 beforeAll(() => {
@@ -41,21 +43,19 @@ function frontmatter(text: string): Record<string, string> {
 }
 
 describe('SKILL.md', () => {
-  const text = () => readFileSync(SKILL, 'utf8');
-
   it('is at most 60 lines — it is loaded into the agent context', () => {
-    expect(text().trimEnd().split('\n').length).toBeLessThanOrEqual(60);
+    expect(readSkill().trimEnd().split('\n').length).toBeLessThanOrEqual(60);
   });
 
   it('names itself and says when to use it, in the frontmatter skills are matched by', () => {
-    const fm = frontmatter(text());
+    const fm = frontmatter(readSkill());
     expect(fm['name']).toBe('kadence');
     expect(fm['description']?.length ?? 0).toBeGreaterThan(40);
   });
 
   it('teaches only commands the CLI has', () => {
     // As code — an indented line or inside backticks — not the word in prose.
-    const named = [...text().matchAll(/(?:^ {4}|`)kadence ([a-z]+)(?: ([a-z]+))?/gm)].map((m) => [m[1]!, m[2]]);
+    const named = [...readSkill().matchAll(/(?:^ {4}|`)kadence ([a-z]+)(?: ([a-z]+))?/gm)].map((m) => [m[1]!, m[2]]);
     expect(named.length).toBeGreaterThan(10);
     const known = new Set(schemaCommands);
     const top = new Set(schemaCommands.map((c) => c.split(' ')[0]!));
@@ -64,8 +64,9 @@ describe('SKILL.md', () => {
   });
 
   it('starts with prime and searches before grep, the two habits that were measured', () => {
-    expect(text()).toMatch(/kadence prime/);
-    const rule = text().split(/\n\s*\n/).find((p) => p.includes('kadence search') && /\bgrep\b/.test(p));
+    const text = readSkill();
+    expect(text).toMatch(/kadence prime/);
+    const rule = text.split(/\n\s*\n/).find((p) => p.includes('kadence search') && /\bgrep\b/.test(p));
     expect(rule).toBeDefined();
   });
 });
@@ -75,7 +76,7 @@ describe('the generated packages', () => {
     const standalone = join(ROOT, 'skills/kadence/SKILL.md');
     const marketplace = join(ROOT, '.claude-plugin/marketplace.json');
     expect(readdirSync(join(ROOT, 'skills/kadence'))).toEqual(['SKILL.md']);
-    expect(readFileSync(standalone, 'utf8')).toBe(readFileSync(SKILL, 'utf8'));
+    expect(readFileSync(standalone, 'utf8')).toBe(readSkill());
     expect(existsSync(marketplace)).toBe(true);
     const catalog = JSON.parse(readFileSync(marketplace, 'utf8'));
     expect(catalog.name).toBe('kadence');
@@ -115,16 +116,16 @@ describe('the generated packages', () => {
     expect(manifest.name).toBe('kadence');
     expect(manifest.version).toBe(pkg.version);
     expect(manifest.license).toBe(pkg.license);
-    expect(readFileSync(PLUGIN_SKILL, 'utf8')).toBe(readFileSync(SKILL, 'utf8'));
+    expect(readFileSync(join(ROOT, PLUGIN_SKILL), 'utf8')).toBe(readSkill());
   });
 
   it('carry a Cursor rule with its own frontmatter and the same body', () => {
-    const rule = readFileSync(CURSOR, 'utf8');
+    const rule = readFileSync(join(ROOT, CURSOR), 'utf8');
     const fm = frontmatter(rule);
     expect(fm['description']?.length ?? 0).toBeGreaterThan(40);
     expect(fm['alwaysApply']).toBe('false');
     const body = (t: string) => t.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
-    expect(body(rule)).toBe(body(readFileSync(SKILL, 'utf8')));
+    expect(body(rule)).toBe(body(readSkill()));
   });
 
   function packageCopy() {
@@ -136,6 +137,22 @@ describe('the generated packages', () => {
       spawnSync('node', [SCRIPT, '--root', copy, ...args], { encoding: 'utf8' });
     return { copy, generate };
   }
+
+  it('generates LF artifacts from a CRLF source skill', () => {
+    const { copy, generate } = packageCopy();
+    const path = join(copy, 'agents/kadence/SKILL.md');
+    const lf = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    const crlf = lf.replace(/\n/g, '\r\n');
+    writeFileSync(path, crlf);
+
+    const result = generate();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(readFileSync(path, 'utf8')).toBe(crlf);
+    expect(readFileSync(join(copy, 'skills/kadence/SKILL.md'), 'utf8')).toBe(lf);
+    expect(readFileSync(join(copy, PLUGIN_SKILL), 'utf8')).toBe(lf);
+    expect(readFileSync(join(copy, CURSOR), 'utf8')).not.toContain('\r');
+    expect(generate('--check').status).toBe(0);
+  });
 
   it.each(['missing', 'corrupt'])('reports a %s plugin icon without writing, then repairs it once', (state) => {
     const { copy, generate } = packageCopy();
@@ -207,11 +224,11 @@ describe('the generated packages', () => {
     expect(generate().status).toBe(0);
     writeFileSync(join(copy, 'package.json'), JSON.stringify({ ...pkg, version: '1.2.3-test' }));
     writeFileSync(join(copy, 'agents/kadence/SKILL.md'), readFileSync(SKILL, 'utf8') + '\nNew guidance\n');
-    writeFileSync(join(copy, 'agents/kadence/cursor/kadence.mdc'), 'edited by hand\n');
+    writeFileSync(join(copy, CURSOR), 'edited by hand\n');
     const r = generate('--check');
     expect(r.status).toBe(1);
     const stale = r.stdout.split('\n').map((line) => line.trim());
-    expect(stale).toContain('agents/kadence/cursor/kadence.mdc');
+    expect(stale).toContain(CURSOR);
     expect(stale).toContain('skills/kadence/SKILL.md');
     expect(stale).toContain('.claude-plugin/marketplace.json');
     expect(generate().status).toBe(0);

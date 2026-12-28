@@ -8,11 +8,12 @@ import {
   chmodSync,
   existsSync,
 } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
 import { agentsSection, AGENTS_BEGIN, AGENTS_END } from '../src/agent/contract.js';
+import { runPosixHook } from './setup/posix-hook.js';
 
 /**
  * What a teammate's agent meets after `git pull`: the section in AGENTS.md and
@@ -26,7 +27,7 @@ import { agentsSection, AGENTS_BEGIN, AGENTS_END } from '../src/agent/contract.j
 let dir: string;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'kadence-teammate-'));
+  dir = mkdtempSync(join(tmpdir(), 'kadence teammate & hooks-'));
   execFileSync('git', ['init', '-q'], { cwd: dir });
   execFileSync('git', ['config', 'user.email', 'tester@example.com'], { cwd: dir });
 });
@@ -128,14 +129,7 @@ describe('T107 — the SessionStart hook survives a machine without kadence', ()
 
   it('without kadence on PATH, prints an install hint for the agent and exits 0', () => {
     const command = installedHookCommand();
-    const emptyBin = join(dir, 'empty-bin');
-    mkdirSync(emptyBin);
-    // /bin and /usr/bin for `sh` builtins' neighbours; neither holds kadence.
-    const r = spawnSync('/bin/sh', ['-c', command], {
-      cwd: dir,
-      env: { PATH: `${emptyBin}:/usr/bin:/bin` },
-      encoding: 'utf8',
-    });
+    const r = runPosixHook(command, { cwd: dir });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('npm install -g kadence');
     expect(r.stdout).toContain('.kadence/');
@@ -148,14 +142,10 @@ describe('T107 — the SessionStart hook survives a machine without kadence', ()
     mkdirSync(bin);
     const record = join(dir, 'called-with');
     const fake = join(bin, 'kadence');
-    writeFileSync(fake, `#!/bin/sh\necho "$@" > '${record}'\necho primed\n`, 'utf8');
+    writeFileSync(fake, '#!/bin/sh\necho "$@" > ./called-with\necho primed\n', 'utf8');
     chmodSync(fake, 0o755);
 
-    const r = spawnSync('/bin/sh', ['-c', command], {
-      cwd: dir,
-      env: { PATH: `${bin}:/usr/bin:/bin` },
-      encoding: 'utf8',
-    });
+    const r = runPosixHook(command, { cwd: dir, bin: './fake-bin' });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('primed');
     expect(r.stdout).not.toContain('npm install');

@@ -139,7 +139,7 @@ describe('HTML export', () => {
     expect(r.ok).toBe(true);
     const path = join(dir, 'kadence-board.html');
     expect(existsSync(path)).toBe(true);
-    expect(r.message).toContain(path);
+    expect(r.message).toContain(realpathSync.native(path));
 
     const html = readFileSync(path, 'utf8');
     expect(html.startsWith('<!doctype html>')).toBe(true);
@@ -416,7 +416,7 @@ describe('Reports in board snapshots', () => {
     expect(result.ok).toBe(true);
     const content = readFileSync(path, 'utf8');
     expect(result.data).toEqual({
-      schema: 'kadence/v1', ok: true, format, path: realpathSync(path), section: readme, bytes: Buffer.byteLength(content),
+      schema: 'kadence/v1', ok: true, format, path: realpathSync.native(path), section: readme, bytes: Buffer.byteLength(content),
     });
     const heading = format === 'html' ? '<h2>Reports</h2>' : '## Reports';
     expect(content.includes(heading), `Missing ${heading}`).toBe(true);

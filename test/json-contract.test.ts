@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { journalEventPaths, readJournalEventsText } from './setup/journal.js';
 
 const CLI = resolve('dist/cli.js');
 let dir: string;
@@ -39,10 +40,12 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('the --json contract', () => {
-  it('stdout holds only JSON that parses cleanly', () => {
+  it('stdout holds only LF-terminated JSON that parses cleanly', () => {
     run(['task', 'add', 'Task', '--estimate', '3']);
     const r = run(['task', 'list', '--json']);
     expect(() => JSON.parse(r.stdout)).not.toThrow();
+    expect(r.stdout).toMatch(/\n$/);
+    expect(r.stdout).not.toContain('\r');
   });
 
   it('every response carries a schema version', () => {
@@ -63,13 +66,9 @@ describe('the --json contract', () => {
   it('warnings go to stderr and never corrupt the JSON on stdout', () => {
     run(['task', 'add', 'Task']);
     // Corrupt one event so a warning appears.
-    const events = execFileSync('find', ['.kadence/events', '-name', '*.json'], {
-      cwd: dir,
-      encoding: 'utf8',
-    })
-      .trim()
-      .split('\n');
-    execFileSync('sh', ['-c', `echo 'broken' > "${events[0]}"`], { cwd: dir });
+    const [event] = journalEventPaths(dir);
+    expect(event).toBeDefined();
+    writeFileSync(event!, 'broken\n');
 
     const r = run(['task', 'list', '--json']);
     expect(() => JSON.parse(r.stdout)).not.toThrow();
@@ -146,19 +145,13 @@ describe('the --json contract', () => {
 
   it('KADENCE_SOURCE=agent marks event authorship', () => {
     run(['task', 'add', 'From agent'], { KADENCE_SOURCE: 'agent' });
-    const raw = execFileSync('sh', ['-c', 'cat .kadence/events/*/*.json'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const raw = readJournalEventsText(dir);
     expect(raw).toContain('"source":"agent"');
   });
 
   it('without KADENCE_SOURCE an event counts as human — we never guess', () => {
     run(['task', 'add', 'From human']);
-    const raw = execFileSync('sh', ['-c', 'cat .kadence/events/*/*.json'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const raw = readJournalEventsText(dir);
     expect(raw).toContain('"source":"human"');
   });
 

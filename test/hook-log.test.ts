@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
 import { runDecisionAdd } from '../src/cli/commands/decision.js';
 import { runPromptHook, runHookLog, logPrime, hookLogPath } from '../src/cli/commands/hook.js';
@@ -18,18 +18,20 @@ import { runPromptHook, runHookLog, logPrime, hookLogPath } from '../src/cli/com
  */
 
 let dir: string;
+let root: string;
 const env = {} as NodeJS.ProcessEnv;
 const ask = (prompt: string, session = 's1') => runPromptHook(dir, env, JSON.stringify({ prompt, session_id: session }));
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'kadence-hook-log-'));
   execFileSync('git', ['init', '-q'], { cwd: dir });
+  root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8' }).trim();
   execFileSync('git', ['config', 'user.email', 'tester@example.com'], { cwd: dir });
   runInit(dir, 'test', { hooks: false });
   runDecisionAdd(dir, env, 'Keep sessions in Redis', { why: 'Revocation must be instant', rejected: 'JWT: cannot revoke before expiry' });
 });
 afterEach(() => {
-  rmSync(hookLogPath(dir), { force: true });
+  rmSync(hookLogPath(root), { force: true });
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -70,8 +72,9 @@ describe('kadence hook log', () => {
 
   it('keeps the log out of the repository', () => {
     ask('should we move sessions to JWT?');
-    expect(hookLogPath(dir).startsWith(tmpdir())).toBe(true);
-    expect(existsSync(hookLogPath(dir))).toBe(true);
+    const path = hookLogPath(root);
+    expect(dirname(path)).toBe(join(tmpdir(), 'kadence-hook'));
+    expect(existsSync(path)).toBe(true);
     const tracked = readdirSync(join(dir, '.kadence')).filter((f) => f.includes('log'));
     expect(tracked).toEqual([]);
   });

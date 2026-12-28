@@ -82,7 +82,9 @@ export function editText(
       };
     }
 
-    const raw = readFileSync(file, 'utf8');
+    // Editors can save with CRLF. Parse hints and preserve paragraph breaks
+    // the same way regardless of the editor's line endings.
+    const raw = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
     const body = (
       options.markdown === true
         ? raw.replace(MARKDOWN_HINT, '\n')

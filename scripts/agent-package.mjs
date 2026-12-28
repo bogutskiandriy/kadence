@@ -8,7 +8,7 @@
  *   .claude-plugin/marketplace.json                          repository marketplace
  *   agents/kadence/claude-plugin/.claude-plugin/plugin.json   the plugin manifest
  *   agents/kadence/claude-plugin/.claude-plugin/icon.png      the plugin icon, verbatim
- *   agents/kadence/claude-plugin/skills/kadence/SKILL.md      the skill, verbatim
+ *   agents/kadence/claude-plugin/skills/kadence/SKILL.md      the skill, with LF line endings
  *   agents/kadence/cursor/kadence.mdc                          a Cursor project rule
  *
  * The plugin uses the CLI version so that its guidance matches the available commands.
@@ -56,7 +56,7 @@ if (!icon || !hasDirectoryIconHeader(icon)) {
   process.exit(2);
 }
 const skillPath = join(root, 'agents/kadence/SKILL.md');
-const skill = readFileSync(skillPath, 'utf8');
+const skill = readFileSync(skillPath, 'utf8').replace(/\r\n/g, '\n');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
 const match = /^---\n([\s\S]*?)\n---\n/.exec(skill);

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { ulid } from '../../core/ulid.js';
 import { append } from '../../core/store.js';
 import { page, pageNote } from '../output.js';
@@ -96,9 +96,10 @@ export function runDecisionAdd(
   // Paths are stored relative to the repository root: an absolute path breaks
   // the moment the journal reaches another machine, which is the whole point of
   // keeping it in git.
-  const docs = (fields.docs ?? []).map((d) =>
-    isAbsolute(d) ? relative(ctx.root, d) : d.replace(/^\.\//, ''),
-  );
+  const docs = (fields.docs ?? []).map((d) => {
+    const path = isAbsolute(d) ? relative(ctx.root, d) : d;
+    return path.split(sep).join('/').replace(/^\.\//, '');
+  });
 
   // A missing document is a warning, never a refusal: it may arrive in a later
   // commit or live on another branch, and refusing would make the journal

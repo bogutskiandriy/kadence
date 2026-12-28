@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { readJournalEventsText } from '../setup/journal.js';
 
 /**
  * The whole product, through the real binary.
@@ -132,7 +133,7 @@ describe('a team uses kadence for a sprint', () => {
     });
     expect(JSON.parse(moved.stdout)['ok']).toBe(true);
 
-    const raw = execFileSync('sh', ['-c', 'cat .kadence/events/*/*.json'], { cwd: dir, encoding: 'utf8' });
+    const raw = readJournalEventsText(dir);
     expect(raw).toContain('"source":"agent"');
   });
 

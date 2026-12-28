@@ -1,0 +1,27 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+
+function hookShell(): string {
+  if (process.platform !== 'win32') return '/bin/sh';
+  if (process.env['KADENCE_TEST_GIT_BASH']) return process.env['KADENCE_TEST_GIT_BASH'];
+
+  // Git for Windows puts its exec path under mingw64/libexec/git-core.
+  // Discover the installation containing the Git executable on PATH.
+  const gitExecPath = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
+  return resolve(gitExecPath, '..', '..', '..', 'bin', 'bash.exe');
+}
+
+export function runPosixHook(
+  command: string,
+  { cwd, bin = './missing-bin', input }: { cwd: string; bin?: string; input?: string },
+) {
+  // Assign PATH inside the shell so Git Bash receives a relative POSIX path.
+  const result = spawnSync(hookShell(), ['-c', `PATH="$1"; export PATH; shift; ${command}`, 'kadence-hook', bin], {
+    cwd,
+    encoding: 'utf8',
+    env: { PATH: '', SystemRoot: process.env['SystemRoot'] },
+    input,
+  });
+  if (result.error) throw result.error;
+  return result;
+}

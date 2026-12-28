@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { runInit, HOOK_COMMAND, PROMPT_HOOK_COMMAND } from '../src/cli/commands/init.js';
 import { runSessionHook } from '../src/cli/commands/hook.js';
 import { runTaskAdd } from '../src/cli/commands/task.js';
+import { runPosixHook } from './setup/posix-hook.js';
 
 /**
  * Hooks for the agents that are not Claude Code (KAD-71, DEC-48).
@@ -238,6 +239,19 @@ describe('unsupported hook settings', () => {
     expect(existsSync(join(dir, cursor))).toBe(true);
   });
 
+  it.each(['.github', '.github/hooks'])('skips Copilot when %s is a file', (parent) => {
+    const path = join(dir, parent);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'custom');
+
+    const result = runInit(dir, 'dev', { hooksFor: ['copilot'] });
+
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain(copilot);
+    expect(result.written).not.toContain(copilot);
+    expect(readFileSync(path, 'utf8')).toBe('custom');
+  });
+
   it('skips the entire file before upgrading a legacy hook and still upgrades another agent', () => {
     const session = [{ matcher: ['custom'], hooks: [{ command: null }, { command: 'kadence prime' }] }];
     const raw = JSON.stringify({ hooks: { SessionStart: session, UserPromptSubmit: {} } });
@@ -301,7 +315,7 @@ describe('kadence hook cursor-session / copilot-session', () => {
     const copilot = (json('.github/hooks/kadence.json')['hooks'] as Record<string, CopilotEntry[]>)['sessionStart']![0]!.bash!;
     for (const [command, key] of [[cursor, 'additional_context'], [copilot, 'additionalContext']] as const) {
       // An empty PATH: `command -v kadence` fails, as on a teammate's machine without it.
-      const r = spawnSync('/bin/sh', ['-c', command], { cwd: dir, encoding: 'utf8', env: { PATH: '/nonexistent' } });
+      const r = runPosixHook(command, { cwd: dir });
       expect(r.status, command).toBe(0);
       expect(JSON.parse(r.stdout)[key]).toMatch(/npm install -g kadence/);
     }

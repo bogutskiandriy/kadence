@@ -11,11 +11,13 @@ test('CI runs the full Vitest suite across native Windows shards', () => {
   const shards = job?.match(/^        shard: \[([^\]]+)\]\s*$/m)?.[1];
   expect(shards?.split(',').map((shard) => Number(shard.trim()))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
 
-  const args = job?.match(/^ +(?:run: )?npm test -- ([^\r\n]+)$/m)?.[1]?.trim().split(/\s+/);
-  expect(args, 'Vitest must run a matrix shard without a file filter or retry').toEqual([
-    '--shard=${{', 'matrix.shard', '}}/8',
+  const args = job?.match(/^ +(?:run: )?npm test -- ([^\r\n]+)$/m)?.[1]
+    ?.trim().match(/--shard=\$\{\{\s*matrix\.shard\s*\}\}\/8(?=\s|$)|\S+/g);
+  expect(args, 'Vitest must run a matrix shard without a file filter or retry').toHaveLength(4);
+  expect(args).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^--shard=\$\{\{\s*matrix\.shard\s*\}\}\/8$/),
     expect.stringMatching(/^--testTimeout=\d+$/),
     expect.stringMatching(/^--hookTimeout=\d+$/),
     expect.stringMatching(/^--reporter=\w+$/),
-  ]);
+  ]));
 });

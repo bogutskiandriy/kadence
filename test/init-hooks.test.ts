@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInit, HOOK_COMMAND, PROMPT_HOOK_COMMAND } from '../src/cli/commands/init.js';
+import { runPosixHook } from './setup/posix-hook.js';
 
 /**
  * `.claude/settings.json` is the user's file, not ours.
@@ -17,6 +18,14 @@ import { runInit, HOOK_COMMAND, PROMPT_HOOK_COMMAND } from '../src/cli/commands/
 let dir: string;
 const settingsPath = (): string => join(dir, '.claude', 'settings.json');
 const read = (): Record<string, unknown> => JSON.parse(readFileSync(settingsPath(), 'utf8'));
+
+function installedPromptHook(): string {
+  runInit(dir, 'dev', { hooks: true });
+  const groups = (read()['hooks'] as Record<string, unknown>)['UserPromptSubmit'] as Array<{
+    hooks: Array<{ command: string }>;
+  }>;
+  return groups[0]!.hooks[0]!.command;
+}
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'kadence-hooks-'));
@@ -153,11 +162,9 @@ describe('init --hooks', () => {
   it('prompt hook is silent and exits 0 on a machine without kadence', () => {
     // It runs on every prompt. The install hint belongs to the session-start
     // hook, once; repeating it on every turn would be noise.
-    const r = spawnSync('sh', ['-c', PROMPT_HOOK_COMMAND], {
+    const r = runPosixHook(installedPromptHook(), {
       cwd: dir,
       input: '{"prompt":"why"}',
-      encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin' },
     });
     expect(r.status).toBe(0);
     expect(r.stdout).toBe('');
@@ -171,17 +178,18 @@ describe('init --hooks', () => {
     mkdirSync(bin);
     writeFileSync(
       join(bin, 'kadence'),
-      '#!/bin/sh\necho \'Unknown command "hook".\' >&2\nexit 2\n',
+      '#!/bin/sh\necho "$*" > ./called-with\necho \'Unknown command "hook".\' >&2\nexit 2\n',
       { encoding: 'utf8', mode: 0o755 },
     );
-    const r = spawnSync('sh', ['-c', PROMPT_HOOK_COMMAND], {
+    const r = runPosixHook(installedPromptHook(), {
       cwd: dir,
+      bin: './old-bin',
       input: '{"prompt":"why"}',
-      encoding: 'utf8',
-      env: { PATH: `${bin}:/usr/bin:/bin` },
     });
     expect(r.status).toBe(0);
     expect(r.stdout).toBe('');
+    expect(r.stderr).toBe('');
+    expect(readFileSync(join(dir, 'called-with'), 'utf8').trim()).toBe('hook prompt');
   });
 
   it('refuses to rewrite a settings file it cannot parse', () => {

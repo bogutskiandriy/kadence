@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -135,12 +135,9 @@ describe('report --html', () => {
     expect(r.ok).toBe(true);
     const path = join(dir, 'kadence-flow.html');
     expect(existsSync(path)).toBe(true);
-    expect(r.message).toContain(path);
-    // The path is compared by its tail: macOS hands back /private/var for a
-    // temporary directory the test knows as /var, and realpath is the command's
-    // to resolve, not this assertion's to predict.
-    expect(r.data).toMatchObject({ format: 'html', report: 'flow' });
-    expect((r.data as { path: string }).path.endsWith('kadence-flow.html')).toBe(true);
+    const full = realpathSync.native(path);
+    expect(r.message).toContain(full);
+    expect(r.data).toMatchObject({ format: 'html', report: 'flow', path: full });
   });
 
   it('exports every report the command offers', () => {

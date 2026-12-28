@@ -3,7 +3,7 @@ import blessed from 'blessed';
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import {
   renderCard,
   renderBlockerDetail,
@@ -23,6 +23,7 @@ import { createUlid } from '../src/core/ulid.js';
 import { makeBlockerCounter } from '../src/core/query.js';
 import { project } from '../src/core/projection.js';
 import type { FlowEvent } from '../src/core/event.js';
+import { readJournalEventsText } from './setup/journal.js';
 
 const gen = createUlid();
 const { strWidth } = (blessed as typeof blessed & { unicode: { strWidth(text: string): number } }).unicode;
@@ -290,7 +291,7 @@ describe('ui entry point', () => {
     };
     walk(dist);
     // The UI chunks are where blessed belongs; they are loaded on `ui` alone.
-    const fast = files.filter((f) => !/\/(?:board|ui)-[^/]*\.js$/.test(f));
+    const fast = files.filter((file) => !/^(?:board|ui)-.*\.js$/.test(basename(file)));
     expect(fast.length, 'the fast path is more than one file').toBeGreaterThan(1);
 
     for (const file of fast) {
@@ -381,11 +382,9 @@ describe('multi-line descriptions', () => {
 
   it('stores it as an array of lines so git diff stays readable', () => {
     spawnSync('node', [CLI, 'task', 'add', 'T', '-d', 'One.\n\nTwo.'], { cwd: dir });
-    const raw = execFileSync('sh', ['-c', 'cat .kadence/events/*/*.json'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const raw = readJournalEventsText(dir);
     expect(raw).toContain('"description": [');
+    expect(raw).not.toContain('\r');
   });
 
   it('renders a single plain board row while JSON preserves the original title', () => {

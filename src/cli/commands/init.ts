@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { findRepoRoot } from '../../core/git.js';
 import { eventsDir, dataDir } from '../../core/store.js';
@@ -287,6 +287,16 @@ function hookMessage(root: string, hook: HookResult): string {
   return `${name} ${hook.message}, so the ${label} were not added. Fix it and run:\n  kadence init --hooks`;
 }
 
+function nearestAncestorIsDirectory(path: string): boolean {
+  for (let parent = dirname(path); ; parent = dirname(parent)) {
+    const entry = lstatSync(parent, { throwIfNoEntry: false });
+    if (entry !== undefined) {
+      return entry.isDirectory() || (entry.isSymbolicLink() && statSync(parent).isDirectory());
+    }
+    if (parent === dirname(parent)) return false;
+  }
+}
+
 function readHookFile(root: string, rel: string, agent: HookAgent | 'claude'):
   | { file: Record<string, unknown>; hooks: Record<string, unknown>; path: string }
   | { warning: string } {
@@ -297,6 +307,13 @@ function readHookFile(root: string, rel: string, agent: HookAgent | 'claude'):
   } catch (error) {
     if (error instanceof SyntaxError) return { warning: 'is not valid JSON' };
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { warning: 'could not be read' };
+    // Windows can report ENOENT for a child of a file. Check the nearest
+    // existing ancestor before treating missing settings as empty.
+    try {
+      if (!nearestAncestorIsDirectory(path)) return { warning: 'could not be read' };
+    } catch {
+      return { warning: 'could not be read' };
+    }
   }
   if (!isObject(file)) return { warning: 'has an unsupported root (expected a JSON object)' };
   const hooks = file.hooks === undefined ? {} : file.hooks;

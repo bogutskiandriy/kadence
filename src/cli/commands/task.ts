@@ -1375,7 +1375,9 @@ export function runTaskDoc(
   }
   const resolved = repoRelative(ctx.root, path, 'kadence task doc KAD-1 docs/design.md');
   if ('exitCode' in resolved) return resolved;
-  const { rel, full } = resolved;
+  const { full } = resolved;
+  // The journal path travels between platforms; filesystem access stays native.
+  const rel = resolved.rel.split(sep).join('/');
 
   // Missing is a warning, not a refusal: the file may arrive in a later commit
   // or live on another branch.

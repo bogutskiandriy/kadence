@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
+const workflow = readFileSync('.github/workflows/release.yml', 'utf8').replace(/\r\n/g, '\n');
 const releaseScript = resolve('scripts/release.mjs');
 const steps = [...workflow.matchAll(/^      - ([\s\S]*?)(?=^      - |(?![\s\S]))/gm)]
   .map(([, body = '']) => body.trimEnd());

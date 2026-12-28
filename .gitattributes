@@ -1,0 +1,6 @@
+# Generated agent package text is checked byte for byte.
+/.claude-plugin/marketplace.json text eol=lf
+/agents/kadence/claude-plugin/.claude-plugin/plugin.json text eol=lf
+/agents/kadence/claude-plugin/skills/kadence/SKILL.md text eol=lf
+/agents/kadence/cursor/kadence.mdc text eol=lf
+/skills/kadence/SKILL.md text eol=lf
