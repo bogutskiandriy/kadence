@@ -16,6 +16,7 @@ import {
 } from '../src/cli/commands/task.js';
 import { editText, canUseEditor } from '../src/cli/editor.js';
 import { nodeEditor } from './setup/editor.js';
+import { journalEventPaths } from './setup/journal.js';
 
 let dir: string;
 const env = {} as NodeJS.ProcessEnv;
@@ -162,6 +163,26 @@ describe('task comment', () => {
 });
 
 describe('editor', () => {
+  it('leaves an untouched CRLF task description and its event count unchanged', () => {
+    const description = ' First paragraph.\r\n\r\nSecond paragraph.\r\n';
+    expect(runTaskAdd(dir, env, 'Task', { description }).ok).toBe(true);
+    const current = tasks()[0]!['description'] as string;
+    expect(current).toBe(description);
+    const eventCount = journalEventPaths(dir).length;
+
+    const r = editText({ EDITOR: nodeEditor('-e', 'process.exit(0)', '--') }, current, 'hint');
+    expect(r.error).toBeNull();
+    expect(r.text).not.toBeNull();
+    expect(runTaskEdit(dir, env, 'KAD-1', { description: r.text! }).ok).toBe(true);
+    expect(journalEventPaths(dir)).toHaveLength(eventCount);
+    expect(tasks()[0]!['description']).toBe(description);
+  });
+
+  it('still trims surrounding whitespace from an LF buffer', () => {
+    const r = editText({ EDITOR: nodeEditor('-e', 'process.exit(0)', '--') }, ' First line\nSecond line\n', 'hint');
+    expect(r).toEqual({ text: 'First line\nSecond line', error: null });
+  });
+
   it('strips comment lines and returns the body', () => {
     const r = editText({ EDITOR: nodeEditor('-e', 'process.exit(0)', '--') }, 'Kept text\r\n# Comment\r\nNext line', 'hint');
     expect(r.text).toBe('Kept text\nNext line');

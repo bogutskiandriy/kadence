@@ -54,10 +54,11 @@ const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 if (!process.execArgv.includes('--no-warnings') || process.argv.length !== 3) process.exit(2);
 const file = process.argv[2];
 const saved = readFileSync(file, 'utf8') + '\\n<!-- keep me -->\\nA new line.\\n';
-writeFileSync(file + '.new', saved.replace(/\\n/g, '\\r\\n'));
+writeFileSync(file + '.new', saved.replace(/\\r?\\n/g, '\\r\\n'));
 renameSync(file + '.new', file);
 `);
-    const r = editText({ EDITOR: nodeEditor('--no-warnings', script) }, BODY, 'Editing DOC-1.', { markdown: true });
+    const initial = BODY.replace(/\n/g, '\r\n');
+    const r = editText({ EDITOR: nodeEditor('--no-warnings', script) }, initial, 'Editing DOC-1.', { markdown: true });
     expect(r.error).toBeNull();
     expect(r.text).toBe(`${BODY}\n<!-- keep me -->\nA new line.`);
   });
@@ -93,6 +94,26 @@ describe('runDocEditInEditor', () => {
       expect(r.message).toMatch(/nothing changed/i);
     }
     expect(bodyNow()).toBe(BODY);
+  });
+
+  it('keeps the original CRLF body and revision when a file import is left untouched', () => {
+    const body = BODY.replace(/\n/g, '\r\n') + '\r\n';
+    writeFileSync(join(dir, 'draft.md'), body, 'utf8');
+    const imported = spawnSync(process.execPath, [resolve('dist/cli.js'), 'doc', 'add', 'Imported', '--file', 'draft.md'], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    expect(imported.status, imported.stderr).toBe(0);
+    const before = runDocShow(dir, env, 'DOC-2').data!['document'];
+    expect(before).toMatchObject({ body, revisions: 1 });
+
+    const editorEnv = { EDITOR: nodeEditor('-e', 'process.exit(0)', '--') };
+    const r = runDocEditInEditor(dir, env, 'DOC-2', (current, hint) =>
+      editText(editorEnv, current, hint, { markdown: true }),
+    );
+    expect(r.ok).toBe(true);
+    expect(runDocShow(dir, env, 'DOC-2').data!['document']).toEqual(before);
+    expect(r.message).toMatch(/nothing changed/i);
   });
 
   it('reports an editor that failed, and writes nothing', () => {

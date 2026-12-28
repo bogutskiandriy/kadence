@@ -94,7 +94,13 @@ export function editText(
             .join('\n')
     ).trim();
 
-    return { text: body.length === 0 ? null : body, error: null };
+    if (body.length === 0) return { text: null, error: null };
+
+    // Keep the stored bytes when normalizing line endings is the only change
+    // to the trimmed body. A real edit still uses LF.
+    const initialLf = initial.replace(/\r\n/g, '\n');
+    const text = initialLf !== initial && body === initialLf.trim() ? initial : body;
+    return { text, error: null };
   } catch (err) {
     return { text: null, error: `Could not open an editor: ${(err as Error).message}` };
   } finally {
