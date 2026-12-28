@@ -249,6 +249,26 @@ global `node_modules`.
 
 ## For agents
 
+The optional Kadence skill teaches an agent how to find prior decisions,
+claim a task and record what it learned. Install the `kadence` CLI first,
+run `kadence init` once in your project, then choose one way to add the skill.
+
+For Codex, run this in your project directory.
+
+```bash
+npx skills add bogutskiandriy/kadence --skill kadence --agent codex
+```
+
+For Claude Code, run this in a Claude Code session.
+
+```text
+/plugin install kadence --marketplace bogutskiandriy/kadence
+```
+
+To use a local checkout instead, run `claude plugin marketplace add ./` from
+the Kadence repository root, then `claude plugin install kadence@kadence`.
+The plugin supplies the skill. The session hooks come from `kadence init`.
+
 Files first. Every command speaks `--json`, every response carries
 `schema: "kadence/v1"`, stdout is JSON and nothing else, warnings go to stderr.
 
@@ -436,6 +456,10 @@ npm test            # 1,663 tests; builds dist/cli.js first
 npm run typecheck
 npm run build       # dist/cli.js 149 KB, blessed kept external (82 KB at 0.4.1)
 ```
+
+After editing `agents/kadence/SKILL.md` or bumping the package version, run
+`node scripts/agent-package.mjs` and commit the generated files with the
+change. Run `node scripts/agent-package.mjs --check` to check for drift.
 
 `CLAUDE.md` documents the invariants, the boundaries, and the decisions that
 look arbitrary without their reasoning. Read it before changing the core.

@@ -1,5 +1,6 @@
 import type { ProjectState, Task } from '../core/projection.js';
 import { TERMINAL_STATUS, CANCELLED_STATUS } from '../core/projection.js';
+import { makeBlockerCounter } from '../core/query.js';
 import { sprintReport } from '../core/velocity.js';
 import type { Burndown } from '../core/burndown.js';
 import { isOpen } from '../core/projection.js';
@@ -79,15 +80,15 @@ function bar(done: number, total: number, extraClass = ''): string {
   return `<div class="bar ${extraClass}"><span style="width:${pct}%"></span></div>`;
 }
 
-function card(task: Task, state: ProjectState): string {
+function card(task: Task, state: ProjectState, openBlockers: number): string {
   const pills: string[] = [];
   if (task.contestedBy.length > 0) {
     pills.push(`<span class="pill danger">contested: ${esc(task.contestedBy.join(', '))}</span>`);
   } else if (task.claimedBy !== null) {
     pills.push(`<span class="pill">claimed ${esc(task.claimedBy)}</span>`);
   }
-  if (task.blockedBy.length > 0) {
-    pills.push(`<span class="pill danger">blocked by ${task.blockedBy.length}</span>`);
+  if (openBlockers > 0) {
+    pills.push(`<span class="pill danger">blocked by ${openBlockers}</span>`);
   }
   if (task.criteria.length > 0) {
     const done = task.criteria.filter((c) => !isOpen(c)).length;
@@ -120,7 +121,7 @@ function card(task: Task, state: ProjectState): string {
           )
           .join('')}</ul>`;
 
-  const cls = task.contestedBy.length > 0 ? 'contested' : task.blockedBy.length > 0 ? 'blocked' : esc(task.status);
+  const cls = task.contestedBy.length > 0 ? 'contested' : openBlockers > 0 ? 'blocked' : esc(task.status);
   return [
     `<div class="card ${cls}">`,
     `<span class="label">${esc(task.label)}</span>`,
@@ -200,6 +201,7 @@ export function boardHtml(
     if (hasTasks) {
     parts.push('<h2>Tasks</h2>');
     parts.push('<div class="columns">');
+    const countBlockers = makeBlockerCounter(state.tasks);
     const shown = [...state.statuses, ...state.orphanStatuses];
     for (const status of shown) {
       const tasks = state.tasks.filter((t) => t.status === status);
@@ -207,7 +209,7 @@ export function boardHtml(
       parts.push('<div class="column">');
       parts.push(`<h3>${esc(status)} (${tasks.length})</h3>`);
       if (tasks.length === 0) parts.push('<p class="empty">—</p>');
-      for (const task of tasks) parts.push(card(task, state));
+      for (const task of tasks) parts.push(card(task, state, countBlockers(task)));
       parts.push('</div>');
     }
     parts.push('</div>');

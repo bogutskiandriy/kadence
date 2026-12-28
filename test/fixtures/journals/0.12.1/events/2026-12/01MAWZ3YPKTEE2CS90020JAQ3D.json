@@ -1,0 +1,1 @@
+{"id":"01MAWZ3YPKTEE2CS90020JAQ3D","type":"task.created","entity":"01MAWZ3YPKTEE2CS90020JAQ3D","actor":"fixture@example.com","ts":"2026-12-27T23:59:33.076Z","source":"agent","data":{"title":"Fix login on Safari","description":"The cookie is dropped on redirect","type":"bug","priority":"high"}}

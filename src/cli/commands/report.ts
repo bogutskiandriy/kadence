@@ -10,7 +10,7 @@ import { renderBurndown } from '../../core/burndown.js';
 import { velocitySeries, type VelocitySeries } from '../../core/velocity.js';
 import { workloadReport, type WorkloadReport } from '../../core/workload.js';
 import { flowReport, timeInStatus, renderTimeInStatus, cfdReport, type FlowReport, type CfdReport, type Percentiles } from '../../core/flow.js';
-import { attentionReport, describeSignal, type AttentionReport } from '../../core/attention.js';
+import { attentionReport, describeAttention, describeSignal, type AttentionReport } from '../../core/attention.js';
 import { flowHtml, cfdHtml, attentionHtml, burndownHtml, burnupHtml, timeInStatusHtml, velocityHtml, workloadHtml, reviewHtml, dailyHtml, timelineHtml, calendarHtml } from '../../export/report-html.js';
 import { writeExport } from '../write-export.js';
 
@@ -37,7 +37,7 @@ export type ReportName = (typeof REPORTS)[number];
 export const CATALOGUE: ReadonlyArray<{ name: ReportName; answers: string }> = [
   { name: 'flow', answers: 'How long work takes, how much is in flight, and what is aging.' },
   { name: 'cfd', answers: 'Where work piles up: tasks per column at the end of each day.' },
-  { name: 'attention', answers: 'Work in flight that nobody is moving, and why.' },
+  { name: 'attention', answers: 'Work that has gone quiet and tasks whose blockers have all cleared.' },
   { name: 'burndown', answers: 'Whether a sprint is on track against an even burn.' },
   { name: 'velocity', answers: 'Committed against completed, sprint by sprint, as a range.' },
   { name: 'workload', answers: 'Who is carrying what right now, unassigned work included.' },
@@ -187,10 +187,7 @@ export function renderCfd(r: CfdReport): string {
 
 export function renderAttention(r: AttentionReport): string {
   const lines: string[] = [];
-  lines.push(
-    `Attention, as of ${r.asOf} UTC. Work past "${r.started}" that nobody is moving \u2014 ` +
-      `silent or ownerless for ${r.threshold} days or more, or blocked by work that is already done.`,
-  );
+  lines.push(`Attention, as of ${r.asOf} UTC. ${describeAttention(r)}`);
 
   if (r.rows.length > 0) {
     lines.push('');

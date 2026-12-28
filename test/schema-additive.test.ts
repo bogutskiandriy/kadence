@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
+import inventory from './fixtures/journal-versions.json';
 
 /**
  * `schema --json` only ever gains (G3 in DOC-32; DOC-65).
@@ -26,7 +27,7 @@ type Contract = any;
 
 const released = readdirSync(FIXTURES)
   .filter((v) => existsSync(join(FIXTURES, v, 'schema.json')))
-  .sort();
+  .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 
 function contractOf(version: string): Contract {
   return JSON.parse(readFileSync(join(FIXTURES, version, 'schema.json'), 'utf8')).contract;
@@ -70,17 +71,16 @@ describe('schema --json only ever gains', () => {
   ).contract;
 
   it('has the contract of every release since the schema existed', () => {
-    // 0.2.2 is the first release with `schema`; 0.8.2 the last when this was
-    // written. Fewer means a fixture went missing, and the test below would
-    // quietly hold the contract to less.
-    expect(released.length).toBeGreaterThanOrEqual(9);
-    expect(released).toContain('0.2.2');
-    expect(released).toContain('0.8.2');
+    // Only 0.1.5 predates the schema command.
+    expect(released).toEqual(inventory.filter((v) => v !== '0.1.5'));
+    expect(released).toEqual(expect.arrayContaining(['0.2.2', '0.8.2', '0.11.0', '0.12.1', '0.12.2']));
   });
 
   for (const version of released) {
     it(`keeps everything ${version} published`, () => {
-      expect(lost(contractOf(version), current), `lost since ${version}`).toEqual([]);
+      const contract = contractOf(version);
+      expect(contract.tool.version).toBe(version);
+      expect(lost(contract, current), `lost since ${version}`).toEqual([]);
     });
   }
 

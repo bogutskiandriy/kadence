@@ -236,7 +236,7 @@ describe('the cache must not serve a shape from an older version of the code', (
    * that every existing user has a stale cache.
    */
   const PROJECTED_SHAPE = {
-    version: 'kadence-snapshot/15',
+    version: 'kadence-snapshot/16',
     task: [
       'id', 'label', 'title', 'description', 'type', 'priority', 'status', 'labels',
       'assignee', 'reporter', 'sprint', 'milestone', 'parent', 'blockedBy', 'start', 'due', 'rank', 'claimedBy',
@@ -251,7 +251,7 @@ describe('the cache must not serve a shape from an older version of the code', (
     // Pinned with 14, when the Scrum work gave a sprint its goal and the
     // record of what its close carried on, and the state its Product Goals.
     // Neither had a list before, so neither would have failed when it changed.
-    sprint: ['id', 'name', 'description', 'startDate', 'endDate', 'goal', 'status', 'closedBy', 'carried', 'taskIds'],
+    sprint: ['id', 'name', 'description', 'startDate', 'endDate', 'goal', 'status', 'closedBy', 'atClose', 'carried', 'taskIds'],
     goal: ['id', 'label', 'text', 'status', 'setAt', 'by', 'closedBy'],
     document: [
       'id', 'label', 'title', 'body', 'tasks', 'revision', 'revisions', 'conflicts',

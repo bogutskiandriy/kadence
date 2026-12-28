@@ -1,0 +1,15 @@
+{
+  "name": "kadence",
+  "description": "Your team and your AI agents work from the same context: tasks, their full history and time as plain files in your git repository",
+  "owner": {
+    "name": "kadence"
+  },
+  "plugins": [
+    {
+      "name": "kadence",
+      "source": "./agents/kadence/claude-plugin",
+      "description": "Read and write the project's tasks, decisions, notes and documentation kept by kadence in .kadence/ — use at the start of a session, before grep when the question is why, where or how, and whenever work starts, finishes or a choice is made.",
+      "version": "0.12.2"
+    }
+  ]
+}

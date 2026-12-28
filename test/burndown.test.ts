@@ -42,6 +42,73 @@ describe('burndown', () => {
     expect(chart.days.map((d) => d.remaining)).toEqual([10, 5, 5, 2]);
   });
 
+  it('keeps the points and moves through the winning close in ULID order', () => {
+    const { events, state, sid } = sprintRun();
+    const next = gen();
+    const [a, , c] = state.tasks;
+    const journal = [
+      ...events,
+      ev('sprint.created', next, { name: 'Next' }, '2026-09-04'),
+      ev('sprint.closed', sid, { carried: [c!.id] }, '2026-09-04'),
+      ev('sprint.task_added', next, { task: c!.id }, '2026-09-04'),
+      ev('task.updated', c!.id, { estimate: 21 }, '2026-09-04'),
+      ev('task.moved', c!.id, { to: 'done' }, '2026-09-04'),
+      ev('task.moved', a!.id, { to: 'in_progress' }, '2026-09-04'),
+      ev('sprint.closed', sid, {}, '2026-09-04'),
+    ].reverse();
+    const closed = project(journal);
+    const chart = burndown(closed, journal, closed.sprints[0]!)!;
+    expect(chart).toMatchObject({ committed: 10, finalRemaining: 2 });
+    expect(chart.days.map((d) => d.completed)).toEqual([0, 5, 0, 3]);
+  });
+
+  it('includes work finished after the planned end through the winning close', () => {
+    const { events, state, sid } = sprintRun();
+    const journal = [
+      ...events,
+      ev('task.moved', state.tasks[2]!.id, { to: 'done' }, '2026-09-05'),
+      ev('sprint.closed', sid, {}, '2026-09-06'),
+      ev('sprint.closed', sid, {}, '2026-09-07'),
+    ].reverse();
+    const closed = project(journal);
+    const chart = burndown(closed, journal, closed.sprints[0]!)!;
+    expect(chart.finalRemaining).toBe(0);
+    expect(chart.days.at(-1)).toMatchObject({ date: '2026-09-06', remaining: 0 });
+  });
+
+  it('starts an idle sprint at its opening balance without crediting earlier completions twice', () => {
+    const { events, state, sid } = sprintRun();
+    const journal = [
+      ...events,
+      ev('sprint.updated', sid, { startDate: '2026-09-05', endDate: null }, '2026-09-04'),
+      ev('sprint.closed', sid, { carried: [state.tasks[2]!.id] }, '2026-09-06'),
+    ];
+    const closed = project(journal);
+    expect(burndown(closed, journal, closed.sprints[0]!)).toMatchObject({
+      committed: 10, finalRemaining: 2,
+      days: [
+        { date: '2026-09-05', remaining: 2, completed: 0 },
+        { date: '2026-09-06', remaining: 2, completed: 0 },
+      ],
+    });
+  });
+
+  it('returns reopened work to remaining and excludes cancelled work at close', () => {
+    const { events, state, sid } = sprintRun();
+    const [a, , c] = state.tasks;
+    const journal = [
+      ...events,
+      ev('task.cancelled', c!.id, {}, '2026-09-04'),
+      ev('task.reopened', a!.id, {}, '2026-09-04'),
+      ev('sprint.closed', sid, {}, '2026-09-04'),
+      ev('task.reopened', c!.id, {}, '2026-09-04'),
+    ];
+    const closed = project(journal);
+    const chart = burndown(closed, journal, closed.sprints[0]!)!;
+    expect(chart).toMatchObject({ committed: 8, finalRemaining: 5 });
+    expect(chart.days.at(-1)!.completed).toBe(-2);
+  });
+
   it('draws an ideal line from committed down to zero', () => {
     const { events, state, sid } = sprintRun();
     const chart = burndown(state, events, state.sprints.find((s) => s.id === sid)!, '2026-09-04')!;

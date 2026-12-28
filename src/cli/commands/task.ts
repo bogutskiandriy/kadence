@@ -35,6 +35,7 @@ import {
   describeNothingReady,
   isSortKey,
   isFinished,
+  makeBlockerCounter,
   readyTasks,
   SORT_KEYS,
   type TaskFilters,
@@ -559,7 +560,11 @@ export function runTaskList(
     warnings,
     message: [
       tree === true
-        ? renderTaskTree(shown.shown, colorsEnabled(env, process.stdout.isTTY === true))
+        ? renderTaskTree(
+            shown.shown,
+            colorsEnabled(env, process.stdout.isTTY === true),
+            makeBlockerCounter(state.tasks),
+          )
         : renderTaskTable(shown.shown, colorsEnabled(env, process.stdout.isTTY === true)),
       pageNote(shown, 'kadence task list'),
     ]
@@ -909,7 +914,7 @@ export function runTaskShow(cwd: string, env: NodeJS.ProcessEnv, ref: string): C
     ok: true,
     exitCode: 0,
     warnings,
-    message: renderTaskDetail(task, notes) + docLines,
+    message: renderTaskDetail(task, notes, makeBlockerCounter(state.tasks)(task)) + docLines,
     data: {
       schema: 'kadence/v1',
       ok: true,

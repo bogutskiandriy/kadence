@@ -1,5 +1,5 @@
 import type { FlowReport, CfdReport, Percentiles, TimeInStatusReport } from '../core/flow.js';
-import { type AttentionReport, describeSignal } from '../core/attention.js';
+import { type AttentionReport, describeAttention, describeSignal } from '../core/attention.js';
 import { esc, page, BASE_STYLE, VIZ_STYLE } from './page.js';
 import { columnsChart, stackedAreaChart, barsChart, percentileStrips, lineChart, type Series } from './svg.js';
 import type { Burndown } from '../core/burndown.js';
@@ -400,7 +400,7 @@ export function attentionHtml(r: AttentionReport, generatedAt: Date = new Date()
     stamp(
       [
         `As of ${r.asOf} UTC.`,
-        `Work past "${r.started}" that nobody is moving — silent or ownerless for ${r.threshold} days or more, or blocked by work that is already done.`,
+        describeAttention(r),
         `Generated ${utcStamp(generatedAt)}.`,
       ],
       'kadence report attention --html',
@@ -412,7 +412,7 @@ export function attentionHtml(r: AttentionReport, generatedAt: Date = new Date()
     tile(
       'Needs attention',
       String(r.rows.length),
-      r.rows.length === 0 ? 'nothing is stuck' : `of the work in flight`,
+      r.rows.length === 0 ? 'nothing is stuck' : 'tasks with at least one signal',
       r.rows.length > 0,
     ),
     tile('Threshold', `${r.threshold} d`, 'silence before a task counts as stalled'),
@@ -420,7 +420,7 @@ export function attentionHtml(r: AttentionReport, generatedAt: Date = new Date()
   );
 
   if (r.rows.length === 0) {
-    body.push('<p class="empty">Nothing is stalled, unowned, claimed and forgotten, or waiting on work that is already done.</p>');
+    body.push('<p class="empty">No stalled work, missing owners, stale claims or cleared blockers to review.</p>');
   } else {
     const shown = r.rows.slice(0, 20);
     body.push(
@@ -435,7 +435,7 @@ export function attentionHtml(r: AttentionReport, generatedAt: Date = new Date()
           unit: 'days of silence',
           reference: { value: r.threshold, label: `${r.threshold} d` },
         }),
-        `Days since the task last moved. The line is the ${r.threshold}-day threshold; everything here is already past it, and a bar turns critical past twice it.`,
+        `Days since the last task event. The line marks ${r.threshold} days of silence. Cleared blockers can appear immediately.`,
       ),
     );
     body.push(

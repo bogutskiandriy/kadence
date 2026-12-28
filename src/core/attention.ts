@@ -101,12 +101,10 @@ function signalsFor(
 ): AttentionSignal[] {
   const out: AttentionSignal[] = [];
 
-  // A blocker that finished while the link stayed behind: the board says this
-  // is waiting on something, and it is not. True of backlog work as well, which
-  // is the point — nobody looked long enough to notice it could start.
-  const dead = task.blockedBy.filter((id) => finished.has(id));
-  if (dead.length > 0) {
-    out.push({ kind: 'dead_blocker', blockers: dead.map((id) => labelOf.get(id) ?? id) });
+  // As in readyTasks, a single open dependency still blocks the task.
+  // Report leftover links only once the last blocker has cleared.
+  if (task.blockedBy.length > 0 && task.blockedBy.every((id) => finished.has(id))) {
+    out.push({ kind: 'dead_blocker', blockers: task.blockedBy.map((id) => labelOf.get(id) ?? id) });
   }
 
   // Everything else is about work that claims to be in flight.
@@ -149,8 +147,13 @@ export function describeSignal(s: AttentionSignal): string {
     case 'stale_claim':
       return `claimed ${String(s.days)}d ago by ${s.who ?? 'someone'}, never moved`;
     case 'dead_blocker':
-      return `blocked by ${(s.blockers ?? []).join(', ')}, already done`;
+      return `no longer blocked by ${(s.blockers ?? []).join(', ')}`;
   }
+}
+
+export function describeAttention(r: AttentionReport): string {
+  return `From "${r.started}" onward, look for stalled work, missing owners or stale claims after ${r.threshold} days. ` +
+    'Tasks in any open column also appear once all their listed blockers are done or cancelled.';
 }
 
 export function attentionReport(

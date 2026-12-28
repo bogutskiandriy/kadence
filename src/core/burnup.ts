@@ -1,5 +1,5 @@
 import type { FlowEvent } from './event.js';
-import type { ProjectState, Sprint } from './projection.js';
+import { startedAtEvent, type ProjectState, type Sprint } from './projection.js';
 
 /**
  * Burnup, reconstructed from the journal: scope and done, day by day (KAD-15).
@@ -75,6 +75,7 @@ export function burnup(
   // or from `ts` (I1, I2).
   const ordered = [...events].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
+  const rejectedIds = new Set(state.rejected.map((e) => e.id));
   const tracks = new Map<string, Track>();
   const track = (id: string): Track => {
     let t = tracks.get(id);
@@ -85,10 +86,19 @@ export function burnup(
     return t;
   };
 
+  let closeDay: string | undefined;
   for (const e of ordered) {
+    // Carry-over writes the next sprint's membership just after the close.
+    // Stop at the closing event, even when both events share the same day.
+    if (e.id === sprint.closedBy) {
+      closeDay = isoDay(e.ts);
+      break;
+    }
     const d = isoDay(e.ts);
     const data = e.data ?? {};
     if (e.type === 'sprint.task_added' && typeof data['task'] === 'string') {
+      // A merged move into a closed sprint leaves the previous membership intact.
+      if (rejectedIds.has(e.id)) continue;
       track(data['task']).membership.push([d, e.entity]);
     } else if (e.type === 'task.created') {
       if (typeof data['estimate'] === 'number') track(e.entity).estimate.push([d, data['estimate']]);
@@ -97,6 +107,10 @@ export function burnup(
       track(e.entity).estimate.push([d, data['estimate']]);
     } else if (e.type === 'task.moved' && typeof data['to'] === 'string') {
       track(e.entity).status.push([d, data['to']]);
+    } else if (e.type === 'task.cancelled') {
+      track(e.entity).status.push([d, 'cancelled']);
+    } else if (e.type === 'task.reopened') {
+      track(e.entity).status.push([d, startedAtEvent(state.startedChanges, e.id)]);
     }
   }
   // Entries were pushed in ULID order; a day-keyed lookup needs them by day too.
@@ -115,7 +129,7 @@ export function burnup(
     .flatMap(([, t]) => [...t.membership, ...t.estimate, ...t.status].map(([day]) => day))
     .sort()
     .at(-1)!;
-  const rawEnd = sprint.endDate ?? lastActivity;
+  const rawEnd = closeDay ?? sprint.endDate ?? lastActivity;
   const end = sprint.status === 'closed' ? rawEnd : rawEnd < today ? rawEnd : today;
   if (end < start) return null;
 

@@ -216,6 +216,23 @@ export function isFinished(task: Task): boolean {
   return task.status === TERMINAL_STATUS || task.status === CANCELLED_STATUS;
 }
 
+/** Build from the full board so blockers outside a filter or page still count. */
+export function makeBlockerCounter(tasks: readonly Task[]): (task: Task) => number {
+  const openIds = new Set<string>();
+  for (const task of tasks) {
+    if (!isFinished(task)) openIds.add(task.id);
+  }
+
+  return (task) => {
+    if (isFinished(task)) return 0;
+    let count = 0;
+    for (const id of task.blockedBy) {
+      if (openIds.has(id)) count++;
+    }
+    return count;
+  };
+}
+
 /**
  * The work that can start right now.
  *

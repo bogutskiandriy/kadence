@@ -73,6 +73,62 @@ describe('the plan', () => {
     expect(epic['mismatch']).toMatch(/2026-12-28.*2026-12-20/);
   });
 
+  it('uses a child’s date for the missing endpoint when it fits the plan', () => {
+    runTaskAdd(dir, env, 'Billing', { type: 'epic', due: '2026-12-20' });
+    runTaskAdd(dir, env, 'Invoices', { parent: 'KAD-1', due: '2026-12-10' });
+
+    expect(groups(timeline())[0]!.epic).toMatchObject({
+      plan: { from: '2026-12-10', to: '2026-12-20' },
+      planSource: 'mixed',
+      mismatch: null,
+    });
+  });
+
+  it('keeps a lone deadline when all the work starts later', () => {
+    runTaskAdd(dir, env, 'Billing', { type: 'epic', due: '2026-12-20' });
+    runTaskAdd(dir, env, 'Invoices', { parent: 'KAD-1', due: '2026-12-28' });
+
+    const t = timeline();
+    expect(groups(t)[0]!.epic).toMatchObject({
+      plan: { from: '2026-12-20', to: '2026-12-20' },
+      planSource: 'explicit',
+      mismatch: expect.stringMatching(/2026-12-28.*2026-12-20/),
+    });
+    expect(t['window']).toEqual({ from: '2026-12-20', to: '2026-12-28' });
+  });
+
+  it('keeps a lone start when all the work finishes earlier', () => {
+    runTaskAdd(dir, env, 'Billing', { type: 'epic', start: '2026-12-20' });
+    runTaskAdd(dir, env, 'Invoices', { parent: 'KAD-1', due: '2026-12-10' });
+
+    expect(groups(timeline())[0]!.epic).toMatchObject({
+      plan: { from: '2026-12-20', to: '2026-12-20' },
+      planSource: 'explicit',
+      mismatch: expect.stringMatching(/2026-12-10.*2026-12-20/),
+    });
+  });
+
+  it('includes a late grandchild in the window even when both visible rows have deadlines', () => {
+    runTaskAdd(dir, env, 'Billing', { type: 'epic', due: '2026-12-31' });
+    runTaskAdd(dir, env, 'Invoices', { parent: 'KAD-1', type: 'story', due: '2026-12-28' });
+    runTaskAdd(dir, env, 'PDF export', { parent: 'KAD-2', due: '2027-01-04' });
+
+    const t = timeline();
+    const g = groups(t)[0]!;
+    expect(g.epic).toMatchObject({
+      plan: { from: '2026-12-28', to: '2026-12-31' },
+      planSource: 'mixed',
+      mismatch: expect.stringMatching(/2027-01-04.*2026-12-31/),
+    });
+    expect(g.children).toMatchObject([{
+      label: 'KAD-2',
+      plan: { from: '2026-12-28', to: '2026-12-28' },
+      planSource: 'explicit',
+      mismatch: expect.stringMatching(/2027-01-04.*2026-12-28/),
+    }]);
+    expect(t['window']).toEqual({ from: '2026-12-28', to: '2027-01-04' });
+  });
+
   it('a grandchild stretches its parent’s bar and gets no row of its own', () => {
     runTaskAdd(dir, env, 'Billing', { type: 'epic' });
     runTaskAdd(dir, env, 'Invoices', { parent: 'KAD-1', type: 'story' });

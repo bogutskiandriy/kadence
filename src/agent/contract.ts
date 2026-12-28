@@ -495,7 +495,7 @@ export function buildContract(version: string): Record<string, unknown> {
       attention: {
         required: ['schema', 'ok', 'report', 'threshold', 'started', 'asOf', 'rows', 'notes'],
         notes: {
-          rows: 'One row per task, however many signals it carries. `signals[].kind` is one of stalled, unowned, stale_claim, dead_blocker.',
+          rows: 'One row per task, however many signals it carries. `signals[].kind` is one of stalled, unowned, stale_claim, dead_blocker. dead_blocker requires at least one blocker and all listed blockers done or cancelled.',
           threshold: 'Days of silence before work counts as stalled, and the age a claim must reach. From `--since`; the default is 7, not the 30 a window report uses.',
           asOf: 'The UTC day the question was asked. This report is the one answer that changes without the journal changing.',
         },
@@ -515,7 +515,7 @@ export function buildContract(version: string): Record<string, unknown> {
           ready: 'A count, not a list. `kadence ready --json` returns the list.',
           sprint: 'null without an active sprint, else {name, endDate, daysLeft, goal}; `goal` is the Sprint Goal or null.',
           productGoal: 'The Product Goal in force, {label, text}, or null. One at a time; `kadence goal --json` has its history.',
-          attention: 'Work in flight that nobody is moving, at most three, `attentionTotal` is the real count. Empty when there is nothing \u2014 and then the human output says nothing at all. `kadence report attention --json` returns the rest.',
+          attention: 'Up to three tasks with stalled work, missing owners, stale claims or fully cleared blockers. `attentionTotal` is the full count. `kadence report attention --json` returns the rest.',
         },
       },
       decision: {
@@ -632,7 +632,7 @@ export function buildContract(version: string): Record<string, unknown> {
       {
         name: 'task edit',
         summary:
-          'Change fields. Labels move as deltas: --add-label and --remove-label change one and leave the rest, --label makes the set exactly what you pass. Prefer the first two \u2014 a whole set passed from two branches is two people’s intent, and only the difference is recorded (ADR-013).',
+          'Change fields. This command rejects `--assignee`. Use `task assign` to change or clear the assignee. Labels move as deltas: --add-label and --remove-label change one and leave the rest, --label makes the set exactly what you pass. Prefer the first two \u2014 a whole set passed from two branches is two people’s intent, and only the difference is recorded (ADR-013).',
         args: ['refs'],
         flags: ['--title', '--description', '--type', '--priority', '--due', '--estimate', '--label', '--add-label', '--remove-label', '--start', '--json'],
         json: true,
@@ -741,7 +741,7 @@ export function buildContract(version: string): Record<string, unknown> {
       {
         name: 'report attention',
         summary:
-          'Work past the started boundary that nobody is moving: stalled, unowned, held by a stale claim, or blocked by something already done. `--since` is days of silence, default 7. `--html` writes it as one self-contained page.',
+          'Stalled or unowned work, stale claims and tasks whose listed blockers have all cleared. `--since` is days of silence, default 7. `--html` writes it as one self-contained page.',
         flags: ['--since', '--html', '--file', '--json'],
         json: true,
       },

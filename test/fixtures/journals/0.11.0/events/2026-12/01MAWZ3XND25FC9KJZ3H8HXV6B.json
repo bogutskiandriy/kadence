@@ -1,0 +1,1 @@
+{"id":"01MAWZ3XND25FC9KJZ3H8HXV6B","type":"doc.written","entity":"01MAWZ3XH3SJWBE9XZDVPF2Y2J","actor":"fixture@example.com","ts":"2026-12-27T23:59:32.014Z","source":"agent","data":{"title":"How login works","body":"Sessions live in a cookie set after the redirect.","parents":["01MAWZ3XH3SJWBE9XZDVPF2Y2J"]}}

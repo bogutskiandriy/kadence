@@ -4,7 +4,14 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
-import { runTaskAdd, runTaskList, runTaskMove } from '../src/cli/commands/task.js';
+import {
+  runTaskAdd,
+  runTaskBlock,
+  runTaskCancel,
+  runTaskList,
+  runTaskMove,
+  runTaskShow,
+} from '../src/cli/commands/task.js';
 
 let dir: string;
 const env = {} as NodeJS.ProcessEnv;
@@ -51,6 +58,55 @@ describe('runTaskList', () => {
     const r = runTaskList(dir, env, { status: 'flying' });
     expect(r.ok).toBe(false);
     expect(r.exitCode).toBe(2);
+  });
+});
+
+describe('dependency display', () => {
+  it('counts open blockers outside the tree page and preserves all recorded links in JSON', () => {
+    const a = addTask('Design');
+    const b = addTask('Build');
+    const c = addTask('Ship');
+    runTaskBlock(dir, env, c, a, false);
+    runTaskBlock(dir, env, c, b, false);
+    const lastPage = () => runTaskList(dir, env, { tree: true, sort: 'created', offset: 2 });
+    expect(runTaskShow(dir, env, c).message).toContain('Blocked by: 2 task(s)');
+
+    runTaskMove(dir, env, a, 'done');
+    const tree = lastPage();
+    expect(tree.data!['tasks']).toMatchObject([{ id: c, blockedBy: [a, b] }]);
+    expect(tree.message).toContain('[blocked]');
+    const detail = runTaskShow(dir, env, c);
+    expect(detail.message).toContain('Blocked by: 1 task(s)');
+    expect(detail.data!['task']).toMatchObject({ blockedBy: [a, b] });
+
+    runTaskCancel(dir, env, b);
+    const cleared = lastPage();
+    expect(cleared.message).not.toContain('[blocked]');
+    const unblocked = runTaskShow(dir, env, c);
+    expect(unblocked.message).not.toContain('Blocked by:');
+    const raw = unblocked.data!['task'] as { blockedBy: string[] };
+    expect(raw.blockedBy).toEqual([a, b]);
+
+    runTaskMove(dir, env, b, 'backlog');
+    const reopened = runTaskShow(dir, env, c);
+    expect(reopened.message).toContain('Blocked by: 1 task(s)');
+    expect(reopened.data!['task']).toMatchObject({ blockedBy: [a, b] });
+    expect(lastPage().message).toContain('[blocked]');
+  });
+
+  it.each(['done', 'cancelled'])('hides open blockers when the dependent is %s', (status) => {
+    const blocker = addTask('Build');
+    const c = addTask('Ship');
+    runTaskBlock(dir, env, c, blocker, false);
+    if (status === 'done') runTaskMove(dir, env, c, status);
+    else runTaskCancel(dir, env, c);
+
+    const terminal = runTaskShow(dir, env, c);
+    expect(terminal.data!['task']).toMatchObject({ status, blockedBy: [blocker] });
+    expect(terminal.message).not.toContain('Blocked by:');
+    const tree = runTaskList(dir, env, { tree: true });
+    expect(tree.message).toContain('Ship');
+    expect(tree.message).not.toContain('[blocked]');
   });
 });
 

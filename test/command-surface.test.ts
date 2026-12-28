@@ -63,6 +63,26 @@ describe('kadence --help', () => {
   });
 });
 
+describe('task assignment guidance', () => {
+  it('shows where --assignee works and how to reassign in task --help', () => {
+    const help = run(['task', '--help']).stdout;
+    const option = help.split('\n').find((line) => line.includes('--assignee <who>'));
+    expect(option).toContain('task assign');
+    expect(option).toMatch(/\badd\b/);
+    expect(option).toMatch(/\blist\b/);
+    expect(option).toMatch(/\bclaim\b/);
+  });
+
+  it('points agents to task assign and excludes --assignee from task edit flags', () => {
+    const contract = JSON.parse(run(['schema', '--json']).stdout).contract as {
+      commands: { name: string; summary: string; flags?: string[] }[];
+    };
+    const edit = contract.commands.find((c) => c.name === 'task edit');
+    expect(edit?.summary).toContain('task assign');
+    expect(edit?.flags).not.toContain('--assignee');
+  });
+});
+
 describe('schema --json names every shipped command', () => {
   /**
    * Actions no error can list: `note` takes free text, so an unknown word is a

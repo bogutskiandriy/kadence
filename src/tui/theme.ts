@@ -141,19 +141,20 @@ export const CARD_MARKS: ReadonlyArray<readonly [string, string]> = [
  * Kept to a single line: multi-line cards look richer in a mockup and make a
  * real board of forty tasks unreadable.
  */
-export function renderCard(task: Task, width: number): string {
+export function renderCard(task: Task, width: number, openBlockers: number): string {
   const priority = tag(PRIORITY_GLYPH[task.priority], PRIORITY_COLOR[task.priority]);
   const type = tag(TYPE_GLYPH[task.type] ?? ' ', 'gray');
   // The label is how a task is named on the command line, so it stays on the
   // card; it is not what the card is about, so it does not take the accent.
   const label = tag(widgetText(task.label), 'gray');
 
-  const marks: string[] = [];
-  if (task.blockedBy.length > 0) marks.push(tag('⊘', 'red'));
+  const warnings: string[] = [];
+  if (openBlockers > 0) warnings.push(tag('⊘', 'red'));
   // Two people claimed it: a colour of its own, because this is the one
   // conflict that names people rather than values (ADR-011).
-  if (task.contestedBy.length > 0) marks.push(tag('⚑', 'magenta'));
-  else if (task.claimedBy !== null) marks.push(tag('✓', 'gray'));
+  if (task.contestedBy.length > 0) warnings.push(tag('⚑', 'magenta'));
+  const marks = [...warnings];
+  if (task.contestedBy.length === 0 && task.claimedBy !== null) marks.push(tag('✓', 'gray'));
   const openCriteria = task.criteria.filter(isOpen).length;
   if (openCriteria > 0) {
     marks.push(tag(`${task.criteria.length - openCriteria}/${task.criteria.length}`, 'gray'));
@@ -180,11 +181,18 @@ export function renderCard(task: Task, width: number): string {
   // An estimate here is not good enough: a card one character too wide wraps
   // and breaks the whole column grid.
   const prefix = `${priority}${type} ${label} `;
-  const room = width - visibleWidth(prefix);
+  const remaining = width - visibleWidth(prefix);
+  const showLabel = remaining >= 4;
+  const room = showLabel ? remaining : width;
   const title = oneLine(task.title);
-  if (room < 4) return widgetText(shorten(title, width));
-  const tail = suffix && room >= visibleWidth(suffix) + 5 ? ` ${suffix}` : '';
-  const card = prefix + widgetText(shorten(title, room - visibleWidth(tail))) + tail;
+  if (!showLabel && !warnings.length) return widgetText(shorten(title, width));
+
+  // Keep the one-cell warnings when the rest of the metadata has to go.
+  const meta = showLabel && room >= visibleWidth(suffix) + 5
+    ? suffix
+    : warnings.slice(0, Math.max(0, room)).join('');
+  const tail = meta && room > visibleWidth(meta) ? ` ${meta}` : meta;
+  const card = (showLabel ? prefix : '') + widgetText(shorten(title, room - visibleWidth(tail))) + tail;
   return FINISHED.has(task.status) ? `{gray-fg}${stripTags(card)}{/}` : card;
 }
 
@@ -203,6 +211,10 @@ export function decorateCard(card: string, selected: boolean, width = 0): string
   const text = `▸${stripTags(card)}`;
   const pad = Math.max(0, width - visibleWidth(text));
   return `{cyan-bg}{black-fg}${text}${' '.repeat(pad)}{/}`;
+}
+
+export function renderBlockerDetail(openBlockers: number): string {
+  return openBlockers > 0 ? tag(`blocked by ${openBlockers} task(s)`, 'red') : '';
 }
 
 /**

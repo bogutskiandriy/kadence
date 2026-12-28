@@ -4,11 +4,13 @@
  *
  * agents/kadence/SKILL.md is the source. From it this writes
  *
+ *   skills/kadence/SKILL.md                                  standalone skill
+ *   .claude-plugin/marketplace.json                          repository marketplace
  *   agents/kadence/claude-plugin/.claude-plugin/plugin.json   the plugin manifest
  *   agents/kadence/claude-plugin/skills/kadence/SKILL.md      the skill, verbatim
  *   agents/kadence/cursor/kadence.mdc                          a Cursor project rule
  *
- * so that the three never say different things. The version is package.json's:
+ * so that the packages stay in sync. The version is package.json's:
  * a plugin that claims another version than the CLI it teaches is a lie about
  * which commands exist.
  *
@@ -57,12 +59,28 @@ const plugin = {
   keywords: ['tasks', 'decisions', 'journal', 'git', 'agents'],
 };
 
+const marketplace = {
+  name: plugin.name,
+  description: pkg.description,
+  owner: plugin.author,
+  plugins: [
+    {
+      name: plugin.name,
+      source: './agents/kadence/claude-plugin',
+      description: plugin.description,
+      version: plugin.version,
+    },
+  ],
+};
+
 // Cursor reads `description` to decide when to attach an agent-requested rule;
 // alwaysApply stays false so the rule costs nothing in a session that never
 // touches the journal.
 const cursor = `---\ndescription: ${front.description}\nglobs:\nalwaysApply: false\n---\n${body}`;
 
 const outputs = [
+  ['skills/kadence/SKILL.md', skill],
+  ['.claude-plugin/marketplace.json', `${JSON.stringify(marketplace, null, 2)}\n`],
   ['agents/kadence/claude-plugin/.claude-plugin/plugin.json', `${JSON.stringify(plugin, null, 2)}\n`],
   ['agents/kadence/claude-plugin/skills/kadence/SKILL.md', skill],
   ['agents/kadence/cursor/kadence.mdc', cursor],
@@ -84,7 +102,7 @@ for (const [path, text] of outputs) {
 
 if (check && stale.length > 0) {
   process.stdout.write(
-    `Out of date with agents/kadence/SKILL.md:\n${stale.map((p) => `  ${p}`).join('\n')}\n` +
+    `Out of date with agents/kadence/SKILL.md or package.json:\n${stale.map((p) => `  ${p}`).join('\n')}\n` +
       'Run: node scripts/agent-package.mjs\n',
   );
   process.exit(1);

@@ -1,3 +1,4 @@
+import { sprintMembership } from './velocity.js';
 import type { FlowEvent } from './event.js';
 import type { ProjectState, Sprint } from './projection.js';
 
@@ -54,15 +55,20 @@ export function burndown(
   sprint: Sprint,
   today: string = isoDay(Date.now()),
 ): Burndown | null {
-  const tasks = state.tasks.filter((t) => t.sprint === sprint.id && t.status !== 'cancelled');
+  const byId = new Map(state.tasks.map((t) => [t.id, t]));
+  const tasks = sprintMembership(sprint, byId).filter((t) => t.status !== 'cancelled');
   const estimateOf = new Map(tasks.map((t) => [t.id, t.estimate ?? 0]));
   const committed = [...estimateOf.values()].reduce((a, b) => a + b, 0);
 
-  const relevant = events.filter((e) => estimateOf.has(e.entity));
+  const relevant = events
+    .filter((e) => estimateOf.has(e.entity) && (sprint.closedBy === null || e.id < sprint.closedBy))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   if (relevant.length === 0) return null;
 
   const start = sprint.startDate ?? isoDay(relevant[0]!.ts);
-  const rawEnd = sprint.endDate ?? isoDay(relevant.at(-1)!.ts);
+  // The winning close supersedes the planned end, even on an idle day.
+  const close = sprint.closedBy === null ? undefined : events.find((e) => e.id === sprint.closedBy);
+  const rawEnd = close === undefined ? sprint.endDate ?? isoDay(relevant.at(-1)!.ts) : isoDay(close.ts);
   // Never chart the future: a line running past today reads as data, not as
   // an empty calendar.
   const end = sprint.status === 'closed' ? rawEnd : rawEnd < today ? rawEnd : today;
@@ -73,26 +79,32 @@ export function burndown(
   // done-set is tracked rather than counted once.
   const done = new Set<string>();
   const completedOn = new Map<string, number>();
+  let remaining = committed;
 
   for (const e of relevant) {
     const day = isoDay(e.ts);
-    if (day < start) continue;
+    if (day < start && sprint.closedBy === null) continue;
 
     const to = e.type === 'task.moved' ? e.data?.['to'] : undefined;
     const points = estimateOf.get(e.entity) ?? 0;
 
+    let completed: number;
     if (to === 'done' && !done.has(e.entity)) {
       done.add(e.entity);
-      completedOn.set(day, (completedOn.get(day) ?? 0) + points);
-    } else if (to !== undefined && to !== 'done' && done.has(e.entity)) {
-      done.delete(e.entity);
-      completedOn.set(day, (completedOn.get(day) ?? 0) - points);
+      completed = points;
+    } else if ((to !== undefined && to !== 'done') || e.type === 'task.reopened' || e.type === 'task.cancelled') {
+      if (!done.delete(e.entity)) continue;
+      completed = -points;
+    } else {
+      continue;
     }
+    // Earlier completions reduce the opening balance without counting as day-one work.
+    if (day < start) remaining -= completed;
+    else completedOn.set(day, (completedOn.get(day) ?? 0) + completed);
   }
 
   const days = eachDay(start, end);
   const span = Math.max(days.length - 1, 1);
-  let remaining = committed;
 
   const rows = days.map((date, i) => {
     const completed = completedOn.get(date) ?? 0;

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
-import { runTaskAdd, runTaskMove } from '../src/cli/commands/task.js';
+import { runTaskAdd, runTaskEdit, runTaskMove } from '../src/cli/commands/task.js';
 import {
   runSprintCreate,
   runSprintAdd,
@@ -131,11 +131,64 @@ describe('sprint close --carry-to', () => {
     expect(list[1]!['taskCount']).toBe(1);
   });
 
+  it('lists carried work in the closed sprint even after it finishes in the next one', () => {
+    runSprintClose(dir, env, { carryTo: 'next' });
+    expect(runTaskEdit(dir, env, 'KAD-2', { estimate: 13 }).ok).toBe(true);
+    expect(runSprintList(dir, env).data!['sprints']).toMatchObject([
+      { status: 'closed', points: 8 },
+      { status: 'planned', points: 13 },
+    ]);
+    runSprintStart(dir, env, 'Sprint 2');
+    runTaskMove(dir, env, 'KAD-2', 'done');
+    expect(runTaskEdit(dir, env, 'KAD-2', { estimate: 21 }).ok).toBe(true);
+
+    const result = runSprintList(dir, env);
+    const list = result.data!['sprints'] as Array<{ taskIds: string[] }>;
+    expect(list[0]!.taskIds[1]).toBe(list[1]!.taskIds[0]);
+    expect(list).toEqual([
+      {
+        id: expect.any(String), name: 'Sprint 1', status: 'closed', goal: null,
+        taskIds: [expect.any(String), expect.any(String)], taskCount: 2, points: 8,
+      },
+      {
+        id: expect.any(String), name: 'Sprint 2', status: 'active', goal: null,
+        taskIds: [expect.any(String)], taskCount: 1, points: 21,
+      },
+    ]);
+    expect(result.message).toMatch(/Sprint 1 +closed +2 tasks, 8 points/);
+  });
+
+  it('retains tasks reassigned after an ordinary close in the order they joined', () => {
+    const third = runTaskAdd(dir, env, 'Third', { estimate: 2 }).data!['task'] as { id: string };
+    const fourth = runTaskAdd(dir, env, 'Fourth', { estimate: 1 }).data!['task'] as { id: string };
+    runSprintAdd(dir, env, 'KAD-4', {});
+    runSprintAdd(dir, env, 'KAD-3', {});
+    runSprintClose(dir, env);
+    runSprintAdd(dir, env, 'KAD-4', { sprint: 'Sprint 2' });
+
+    const list = runSprintList(dir, env).data!['sprints'] as Array<{ taskIds: string[] }>;
+    expect(list[0]).toMatchObject({ taskCount: 4, points: 11 });
+    expect(list[0]!.taskIds.slice(2)).toEqual([fourth.id, third.id]);
+  });
+
+  it('omits a task moved out before close from the original sprint’s IDs and totals', () => {
+    runSprintAdd(dir, env, 'KAD-2', { sprint: 'Sprint 2' });
+    runSprintClose(dir, env, { carryTo: 'next' });
+
+    const list = runSprintList(dir, env).data!['sprints'] as Array<{ taskIds: string[] }>;
+    expect(list[0]).toMatchObject({ taskCount: 1, points: 3 });
+    expect(list[0]!.taskIds).toHaveLength(1);
+    expect(list[0]!.taskIds).not.toContain(list[1]!.taskIds[0]);
+  });
+
   it('the closed sprint keeps its record: velocity, committed and what carried over', () => {
     runSprintClose(dir, env, { carryTo: 'Sprint 2' });
     runSprintStart(dir, env, 'Sprint 2');
     // Finished in the next sprint: still carried over in the first one's record.
     runTaskMove(dir, env, 'KAD-2', 'done');
+
+    runTaskEdit(dir, env, 'KAD-2', { estimate: 21 });
+    runTaskMove(dir, env, 'KAD-1', 'in_progress');
 
     const rows = runReport(dir, env, 'velocity', { json: true }).data!['rows'] as Array<Record<string, unknown>>;
     expect(rows[0]).toMatchObject({ name: 'Sprint 1', committed: 8, velocity: 3, carriedOver: 5 });

@@ -1,6 +1,6 @@
 import { append } from '../../core/store.js';
 import { ulid } from '../../core/ulid.js';
-import { sprintReport, velocitySeries, type SprintReport } from '../../core/velocity.js';
+import { sprintMembership, sprintReport, velocitySeries, type SprintReport } from '../../core/velocity.js';
 import { burndown, renderBurndown, type Burndown } from '../../core/burndown.js';
 import { readAll } from '../../core/store.js';
 import type { ProjectState, Sprint } from '../../core/projection.js';
@@ -463,10 +463,12 @@ export function runSprintList(cwd: string, env: NodeJS.ProcessEnv): CommandResul
     };
   }
 
-  const rows = state.sprints.map((s) => {
-    const tasks = state.tasks.filter((t) => t.sprint === s.id);
+  const byId = new Map(state.tasks.map((t) => [t.id, t]));
+  const rows = state.sprints.map((sprint) => {
+    const tasks = sprintMembership(sprint, byId);
+    const taskIds = tasks.map((t) => t.id);
     const points = tasks.reduce((n, t) => n + (t.estimate ?? 0), 0);
-    return { sprint: s, tasks, points };
+    return { sprint, taskIds, points };
   });
 
   return {
@@ -474,22 +476,22 @@ export function runSprintList(cwd: string, env: NodeJS.ProcessEnv): CommandResul
     exitCode: 0,
     warnings,
     message: rows
-      .map(({ sprint, tasks, points }) => {
+      .map(({ sprint, taskIds, points }) => {
         const mark = sprint.status === 'active' ? '→' : ' ';
-        const size = tasks.length === 0 ? '' : `  ${tasks.length} tasks, ${points} points`;
+        const size = taskIds.length === 0 ? '' : `  ${taskIds.length} tasks, ${points} points`;
         return `${mark} ${sprint.name.padEnd(20)} ${sprint.status.padEnd(8)}${size}`;
       })
       .join('\n'),
     data: {
       schema: 'kadence/v1',
       ok: true,
-      sprints: rows.map(({ sprint, tasks, points }) => ({
+      sprints: rows.map(({ sprint, taskIds, points }) => ({
         id: sprint.id,
         name: sprint.name,
         status: sprint.status,
         goal: sprint.goal,
-        taskIds: sprint.taskIds,
-        taskCount: tasks.length,
+        taskIds,
+        taskCount: taskIds.length,
         points,
       })),
     },

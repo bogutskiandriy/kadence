@@ -948,7 +948,7 @@ cli
   .option('-d, --description <text>', 'Full description; use quotes for multiple lines')
   .option('--type <type>', `Type: ${TASK_TYPES.join(' | ')}`)
   .option('--priority <level>', `Priority: ${PRIORITIES.join(' | ')}`)
-  .option('-a, --assignee <who>', 'Assignee, e.g. dev@example.com')
+  .option('-a, --assignee <who>', 'Set on add, filter on list or claim (without a ref). Use task assign to reassign.')
   .option('--label <name>', 'Label; repeat the flag for several. On edit, the set becomes exactly this')
   .option('--add-label <name>', 'Add one label, leaving the rest; repeat for several')
   .option('--remove-label <name>', 'Remove one label, leaving the rest; repeat for several')
@@ -1279,6 +1279,16 @@ cli
         case 'edit': {
           if (arg === undefined) {
             emit(usage('Which task?\n  kadence task edit KAD-1 --priority high'), json);
+          }
+          if (options.assignee !== undefined) {
+            emit(
+              usage(
+                'task edit does not support --assignee (-a). Use task assign instead.\n' +
+                  '  kadence task assign KAD-1 dev@example.com\n' +
+                  '  kadence task assign KAD-1 none            to unassign',
+              ),
+              json,
+            );
           }
           const estimate = options.estimate === undefined ? undefined : parseEstimate(options.estimate);
           if (estimate !== undefined && (!Number.isFinite(estimate) || estimate < 0)) {

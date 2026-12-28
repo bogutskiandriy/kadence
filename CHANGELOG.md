@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+### Added
+
+- Install the Kadence skill from the repository with the Skills CLI or
+  Claude Code's plugin marketplace. Both use the same instructions.
+
+### Fixed
+
+- The npm package now includes `dist/reference.json` generated from its own
+  CLI. The release attaches the same file, and the CLI is executable on Unix.
+- Install checks reject a mismatched CLI version, failed commands that
+  print plausible JSON, and a task list that returns a different task.
+  They stop if installation fails or the local executable is missing.
+- In `kadence ui`, the selection follows a visible task after a claim,
+  status change or reload. Dragging across another card moves the card
+  you picked up. Clicking a card after scrolling sideways keeps its status.
+- Help fits the terminal after a resize. Arrow and page keys scroll help,
+  sprint reports and task notes on the first press.
+- Clicking Okay saves the text in a board or detail prompt. Cancel and
+  Escape still discard the edit.
+- `task edit` rejects `--assignee` and `-a` before applying other fields
+  or opening the editor. Use `kadence task assign KAD-1 dev@example.com`
+  to change the owner or `kadence task assign KAD-1 none` to clear it.
+- Closed sprint totals keep the estimates and status recorded at close.
+  Moving work out before close removes it from the sprint list. Carrying
+  it forward at close preserves it in the original sprint. Burnup and
+  burndown charts end on the actual closing day.
+- Timeline and calendar reports keep an epic’s explicit deadline when
+  all its children start later. The timeline still flags the conflict.
+  The same rule protects a planned start when the work ends earlier.
+- Task details, filtered trees, exported HTML cards and the live terminal
+  board count only open dependencies. Finished tasks lose the warning,
+  and JSON retains the original links for reopening.
+- `prime` and `report attention` flag cleared blockers only when every
+  listed dependency is done or cancelled. Reopening one clears the alert.
+
 ## [0.12.2] — 2026-12-17
 
 ### Security

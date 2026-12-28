@@ -90,6 +90,91 @@ describe('burnup', () => {
     expect(day(chart, '2026-09-05')).toMatchObject({ scope: 5, done: 5 });
   });
 
+  it('keeps a task in scope when a merged move to a closed sprint is rejected', () => {
+    const a = sprintCreated('A', '2026-09-01', '2026-09-01');
+    const b = sprintCreated('B', '2026-09-01', '2026-09-01');
+    const task = created('T', 5, '2026-09-01');
+    const added = ev('sprint.task_added', b.entity, { task: task.entity }, '2026-09-01');
+    const closeA = ev('sprint.closed', a.entity, {}, '2026-09-01');
+    const stale = ev('sprint.task_added', a.entity, { task: task.entity }, '2026-09-02');
+    const journal = [
+      a, b, task, added, closeA, stale,
+      ev('task.moved', task.entity, { to: 'done' }, '2026-09-02'),
+      ev('sprint.closed', b.entity, {}, '2026-09-02'),
+    ];
+    const state = project(structuredClone(journal));
+    const sprint = state.sprints.find((s) => s.id === b.entity)!;
+    expect(state.rejected).toEqual([stale]);
+    expect(sprint.atClose).toMatchObject([{ id: task.entity, status: 'done', estimate: 5 }]);
+    expect(burnup(state, journal, sprint)).toMatchObject({
+      scopeNow: 5, scopeAdded: 0, finalDone: 5,
+      days: [
+        { date: '2026-09-01', scope: 5, done: 0 },
+        { date: '2026-09-02', scope: 5, done: 5 },
+      ],
+    });
+  });
+
+  it('freezes scope and completion at close, even when work moves later the same day', () => {
+    const { events, s, a, b } = growingSprint();
+    const other = sprintCreated('Sprint 2', '2026-09-06', '2026-09-10');
+    const closed = [...events, other, ev('sprint.closed', s.entity, { carried: [b.entity] }, '2026-09-05')];
+    const after = [
+      ...closed,
+      ev('sprint.task_added', other.entity, { task: b.entity }, '2026-09-05'),
+      ev('task.moved', a.entity, { to: 'in_progress' }, '2026-09-05'),
+    ];
+    const state = project(after);
+    const sprint = state.sprints.find((x) => x.id === s.entity)!;
+    expect(burnup(state, after.reverse(), sprint)).toMatchObject({ scopeNow: 16, scopeAdded: 8, finalDone: 13 });
+  });
+
+  it('includes work finished after the planned end through the winning close', () => {
+    const { events, s, b } = growingSprint();
+    const journal = [
+      ...events,
+      ev('task.moved', b.entity, { to: 'done' }, '2026-09-06'),
+      ev('sprint.closed', s.entity, {}, '2026-09-07'),
+      ev('sprint.closed', s.entity, {}, '2026-09-08'),
+    ].reverse();
+    const state = project(journal);
+    const chart = burnup(state, journal, state.sprints[0]!)!;
+    expect(chart.finalDone).toBe(16);
+    expect(chart.days.at(-1)).toEqual({ date: '2026-09-07', scope: 16, done: 16 });
+  });
+
+  it('charts an idle sprint with no planned end and all activity before its start', () => {
+    const { events, s, b } = growingSprint();
+    const journal = [
+      ...events,
+      ev('sprint.updated', s.entity, { startDate: '2026-09-05', endDate: null }, '2026-09-04'),
+      ev('sprint.closed', s.entity, { carried: [b.entity] }, '2026-09-06'),
+    ];
+    const state = project(journal);
+    expect(burnup(state, journal, state.sprints[0]!)).toMatchObject({
+      days: [
+        { date: '2026-09-05', scope: 16, done: 13 },
+        { date: '2026-09-06', scope: 16, done: 13 },
+      ],
+    });
+  });
+
+  it('counts explicit cancellations and reopens up to the winning close', () => {
+    const { events, s, a, b } = growingSprint();
+    const journal = [
+      ...events,
+      ev('task.cancelled', b.entity, {}, '2026-09-04'),
+      ev('task.reopened', a.entity, {}, '2026-09-05'),
+      ev('sprint.closed', s.entity, {}, '2026-09-05'),
+      ev('task.reopened', b.entity, {}, '2026-09-05'),
+      ev('sprint.closed', s.entity, {}, '2026-09-05'),
+    ];
+    const state = project(journal);
+    const chart = burnup(state, journal, state.sprints[0]!)!;
+    expect(day(chart, '2026-09-04')).toMatchObject({ scope: 13, done: 13 });
+    expect(chart).toMatchObject({ scopeNow: 13, finalDone: 8 });
+  });
+
   it('takes a reopened task back out of done', () => {
     const { events, a } = growingSprint();
     const more = [...events, ev('task.moved', a.entity, { to: 'in_progress' }, '2026-09-05')];

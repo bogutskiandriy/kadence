@@ -1,4 +1,4 @@
-import type { ProjectState, Task } from './projection.js';
+import type { ProjectState, Sprint, Task } from './projection.js';
 import { startedAt, finishedAt } from './flow.js';
 
 /**
@@ -35,25 +35,43 @@ export interface SprintReport {
   loggedHours: number;
 }
 
+/** Members in addition order, with the measures from this sprint. */
+export function sprintMembership(sprint: Sprint, byId: ReadonlyMap<string, Task>): Task[] {
+  const tasks: Task[] = [];
+  if (sprint.atClose !== null) {
+    for (const facts of sprint.atClose) {
+      const task = byId.get(facts.id);
+      if (task !== undefined) tasks.push({ ...task, ...facts, sprint: sprint.id });
+    }
+  } else {
+    for (const id of sprint.taskIds) {
+      const task = byId.get(id);
+      if (task?.sprint === sprint.id) tasks.push(task);
+    }
+  }
+  return tasks;
+}
+
 export function sprintReport(state: ProjectState, sprintId: string): SprintReport | null {
   const sprint = state.sprints.find((s) => s.id === sprintId);
   if (sprint === undefined) return null;
+  return reportForSprint(state, sprint, new Map(state.tasks.map((t) => [t.id, t])));
+}
 
-  // A task the close carried into a later sprint points there now, but it was
-  // taken into this one and not finished here, whatever happened to it next.
-  const carried = new Set(sprint.carried);
-  const tasks = state.tasks.filter((t) => t.sprint === sprintId || carried.has(t.id));
-  const cancelled = tasks.filter((t) => t.status === 'cancelled' && !carried.has(t.id));
-  const active = tasks.filter((t) => carried.has(t.id) || t.status !== 'cancelled');
-  const done = active.filter((t) => t.status === 'done' && !carried.has(t.id));
-  const carriedOver = active.filter((t) => t.status !== 'done' || carried.has(t.id));
+function reportForSprint(state: ProjectState, sprint: Sprint, byId: ReadonlyMap<string, Task>): SprintReport {
+  // Reports follow task creation order, even when the sprint list is in addition order.
+  const tasks = sprintMembership(sprint, byId).sort((a, b) => (a.id < b.id ? -1 : 1));
+  const cancelled = tasks.filter((t) => t.status === 'cancelled');
+  const active = tasks.filter((t) => t.status !== 'cancelled');
+  const done = active.filter((t) => t.status === 'done');
+  const carriedOver = active.filter((t) => t.status !== 'done');
 
   const committed = sum(active.map((t) => t.estimate ?? 0));
   const velocity = sum(done.map((t) => t.estimate ?? 0));
   const unestimated = done.filter((t) => t.estimate === null);
 
   const hours = done
-    .map((t) => workHours(t, state))
+    .map((t) => workHours(t, state, sprint.closedBy))
     .filter((h): h is number => h !== null);
   const actualHours = hours.length > 0 ? sum(hours) : null;
 
@@ -85,7 +103,9 @@ export function sprintReport(state: ProjectState, sprintId: string): SprintRepor
  * The first one specifically: a task may have been sent back for rework, and
  * then the real duration is the whole span, not the last attempt.
  */
-function workHours(task: Task, state: ProjectState): number | null {
+function workHours(task: Task, state: ProjectState, closedBy: string | null): number | null {
+  // A later reopen and completion must not extend a closed sprint's hours.
+  if (closedBy !== null) task = { ...task, history: task.history.filter((h) => h.id < closedBy) };
   // The same crossing `report flow` uses, not an exact match on one column: a
   // task that went todo → review → done has been worked on, and two commands
   // must not disagree about that.
@@ -148,9 +168,9 @@ export function velocitySeries(state: ProjectState, limit = 8): VelocitySeries {
     .slice(-limit);
 
   const rows: VelocityRow[] = [];
+  const byId = new Map(state.tasks.map((t) => [t.id, t]));
   for (const sprint of closed) {
-    const report = sprintReport(state, sprint.id);
-    if (report === null) continue;
+    const report = reportForSprint(state, sprint, byId);
     rows.push({
       name: report.name,
       committed: report.committed,

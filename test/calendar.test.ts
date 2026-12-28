@@ -60,6 +60,16 @@ describe('epic bars', () => {
     ]);
   });
 
+  it('keeps a deadline in December when the only child is due in January', () => {
+    runTaskAdd(dir, env, 'Billing', { type: 'epic', due: '2026-12-31' });
+    runTaskAdd(dir, env, 'Invoices', { parent: 'KAD-1', due: '2027-01-04' });
+
+    expect(bars(calendar())).toMatchObject([{ label: 'KAD-1', from: '2026-12-31', to: '2026-12-31' }]);
+    const january = calendar({ month: '2027-01' });
+    expect(bars(january)).toEqual([]);
+    expect(january['items']).toMatchObject([{ label: 'KAD-2', date: '2027-01-04', epic: 'KAD-1' }]);
+  });
+
   it('are cut at the month’s edges and say they continue', () => {
     runTaskAdd(dir, env, 'Billing', { type: 'epic', start: '2026-11-20', due: '2027-01-05' });
     expect(bars(calendar())[0]).toMatchObject({

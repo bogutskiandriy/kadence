@@ -236,7 +236,11 @@ function dueSuffix(due: string, today: Date = new Date()): string {
  * Depth is capped and visited ids tracked: a cycle is reported rather than
  * rejected, so the renderer must survive one instead of recursing forever.
  */
-export function renderTaskTree(tasks: readonly Task[], colors: boolean): string {
+export function renderTaskTree(
+  tasks: readonly Task[],
+  colors: boolean,
+  countBlockers: (task: Task) => number,
+): string {
   if (tasks.length === 0) {
     return 'No tasks yet.\nCreate the first one:\n  kadence task add "title"';
   }
@@ -262,7 +266,7 @@ export function renderTaskTree(tasks: readonly Task[], colors: boolean): string 
       seen.add(task.id);
 
       const indent = '  '.repeat(depth);
-      const blocked = task.blockedBy.length > 0 ? paint(' [blocked]', ANSI.yellow, colors) : '';
+      const blocked = countBlockers(task) > 0 ? paint(' [blocked]', ANSI.yellow, colors) : '';
       lines.push(`${indent}${boardLine(task, colors).trimStart()}${blocked}`);
       walk(task.id, depth + 1);
     }
@@ -281,7 +285,7 @@ export function renderCycles(cycles: readonly Cycle[], labels: Map<string, strin
 }
 
 /** Task detail: substance first, then classification, then cost. */
-export function renderTaskDetail(t: Task, notes: readonly Note[] = []): string {
+export function renderTaskDetail(t: Task, notes: readonly Note[], blockerCount: number): string {
   const lines = [`${t.label}  ${t.title}`, ''];
 
   if (t.description !== null) lines.push(t.description, '');
@@ -291,7 +295,7 @@ export function renderTaskDetail(t: Task, notes: readonly Note[] = []): string {
   lines.push(`  Priority:  ${t.priority}`);
   if (t.labels.length > 0) lines.push(`  Labels:    ${t.labels.join(', ')}`);
   if (t.parent !== null) lines.push(`  Parent:    ${t.parent}`);
-  if (t.blockedBy.length > 0) lines.push(`  Blocked by: ${t.blockedBy.length} task(s)`);
+  if (blockerCount > 0) lines.push(`  Blocked by: ${blockerCount} task(s)`);
   lines.push(`  Assignee:  ${t.assignee ?? '\u2014'}`);
   if (t.claimedBy !== null) {
     const contested =

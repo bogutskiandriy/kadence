@@ -31,7 +31,9 @@ const OUT = join(ROOT, 'test', 'fixtures', 'journals');
 const args = process.argv.slice(2);
 const schemaOnly = args.includes('--schema-only');
 const named = args.filter((a) => a !== '--schema-only');
-const VERSIONS = named.length > 0 ? named : ['0.1.5', '0.2.2', '0.3.2', '0.4.1', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.8.1'];
+const VERSIONS = named.length > 0
+  ? named
+  : JSON.parse(readFileSync(join(ROOT, 'test', 'fixtures', 'journal-versions.json'), 'utf8'));
 
 /**
  * One scenario for every version. Later commands do not exist in early
@@ -97,6 +99,7 @@ for (const version of VERSIONS) {
     const npm = run(install, 'npm', ['install', `kadence@${version}`, '--ignore-scripts', '--no-audit', '--no-fund']);
     if (!npm.ok) throw new Error(`npm install kadence@${version}: ${npm.err}`);
     const pkg = JSON.parse(readFileSync(join(install, 'node_modules', 'kadence', 'package.json'), 'utf8'));
+    if (pkg.version !== version) throw new Error(`Requested kadence@${version}, installed kadence@${pkg.version}`);
     const bin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin.kadence;
     const cli = join(install, 'node_modules', 'kadence', bin);
 

@@ -7,6 +7,9 @@ import { runInit } from '../src/cli/commands/init.js';
 import {
   repoRelative,
   runTaskAdd,
+  runTaskBlock,
+  runTaskCancel,
+  runTaskClaim,
   runTaskMove,
   runTaskAssign,
   runTaskCriterionAdd,
@@ -58,6 +61,72 @@ function busyRepo(): void {
     rejected: 'Auto-increment integers',
   });
 }
+
+function exportedCard(label: string): string {
+  expect(runBoardExport(dir, env, { html: true }).ok).toBe(true);
+  const html = readFileSync(join(dir, 'kadence-board.html'), 'utf8');
+  const card = html.split('\n').find((line) =>
+    line.startsWith('<div class="card ') && line.includes(`<span class="label">${label}</span>`),
+  );
+  if (!card) throw new Error(`Missing card for ${label}`);
+  return card;
+}
+
+describe('HTML dependency markers', () => {
+  beforeEach(() => {
+    runTaskAdd(dir, env, 'Build', {});
+    runTaskAdd(dir, env, 'Ship', {});
+    runTaskBlock(dir, env, 'KAD-2', 'KAD-1', false);
+  });
+
+  it('counts only unfinished dependencies and restores the status when the last one clears', () => {
+    runTaskMove(dir, env, 'KAD-2', 'in_progress');
+    runTaskAdd(dir, env, 'Review', {});
+    runTaskBlock(dir, env, 'KAD-2', 'KAD-3', false);
+    runTaskMove(dir, env, 'KAD-1', 'done');
+
+    const mixed = exportedCard('KAD-2');
+    expect(mixed).toContain('blocked by 1');
+    expect(mixed).toContain('card blocked');
+
+    runTaskCancel(dir, env, 'KAD-3');
+    const cleared = exportedCard('KAD-2');
+    expect(cleared).not.toContain('pill danger');
+    expect(cleared).not.toContain('card blocked');
+    expect(cleared).toContain('card in_progress');
+  });
+
+  it.each(['done', 'cancelled'])('hides open dependencies on a %s card', (status) => {
+    if (status === 'done') runTaskMove(dir, env, 'KAD-2', status);
+    else runTaskCancel(dir, env, 'KAD-2');
+
+    const terminal = exportedCard('KAD-2');
+    expect(terminal).not.toContain('blocked by');
+    expect(terminal).toContain(`card ${status}`);
+  });
+
+  it('keeps a manually blocked card red when its dependency is done', () => {
+    runTaskMove(dir, env, 'KAD-2', 'blocked');
+    runTaskMove(dir, env, 'KAD-1', 'done');
+    const manual = exportedCard('KAD-2');
+    expect(manual).toContain('card blocked');
+    expect(manual).not.toContain('blocked by');
+  });
+
+  it('keeps contested styling while a dependency is open and after it clears', () => {
+    runTaskClaim(dir, { KADENCE_ACTOR: 'alice' }, 'KAD-2');
+    runTaskClaim(dir, { KADENCE_ACTOR: 'bob' }, 'KAD-2');
+    const contested = exportedCard('KAD-2');
+    expect(contested).toContain('card contested');
+    expect(contested).toContain('blocked by 1');
+
+    runTaskMove(dir, env, 'KAD-1', 'done');
+    const cleared = exportedCard('KAD-2');
+    expect(cleared).toContain('card contested');
+    expect(cleared).toContain('contested: bob');
+    expect(cleared).not.toContain('blocked by');
+  });
+});
 
 describe('HTML export', () => {
   it('writes one file that opens from disk', () => {

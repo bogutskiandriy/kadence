@@ -2,8 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/verify-package-*']
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -122,7 +125,60 @@ jobs:
       - name: Package
         run: npm pack --dry-run
 
+  # Pack once on the release platform so every manager installs the same bytes.
+  package:
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+
+      - name: Pack and fingerprint the release candidate
+        id: pack
+        shell: bash
+        run: |
+          mkdir packed
+          npm pack --pack-destination packed
+          sha256=$(sha256sum packed/*.tgz | cut -d ' ' -f 1)
+          echo "$GITHUB_REF $GITHUB_SHA sha256=$sha256"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kadence-package
+          path: packed/*.tgz
+          if-no-files-found: error
+
+  native:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm test -- --testTimeout=30000 test/package.test.ts test/reference.test.ts test/install-smoke.test.ts
+
   install:
+    needs: package
     # G4 (DOC-32): it installs everywhere it claims to. The tests above run
     # dist/cli.js from the working tree; this installs the packed tarball the
     # way a person would and drives the binary each manager puts on the path —
@@ -145,7 +201,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: npm
 
       # pnpm through corepack, which ships with Node 22: no extra action to
       # pin. yarn 1 is already on every hosted runner.
@@ -155,15 +210,25 @@ jobs:
       - if: startsWith(matrix.manager, 'bun')
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kadence-package
+          path: packed
 
-      - run: npm run build
-
-      # npm pack does not create the destination; Node does, on every shell.
-      - run: |
-          node -e "require('fs').mkdirSync('packed', { recursive: true })"
-
-      - run: npm pack --pack-destination packed
+      - name: Verify the Ubuntu tarball
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.package.outputs.sha256 }}
+          MANAGER: ${{ matrix.manager }}
+        run: |
+          set -- packed/*.tgz
+          if [[ $# != 1 || ! -f $1 ]]; then
+            echo "Expected one package in packed/" >&2
+            exit 1
+          fi
+          actual=$(node -p "require('node:crypto').hash('sha256', require('node:fs').readFileSync(process.argv[1]))" "$1")
+          echo "$GITHUB_REF $GITHUB_SHA $MANAGER $1 sha256=$actual"
+          [[ "$actual" == "$EXPECTED_SHA256" ]]
 
       - name: Install the tarball and drive it
         run: node scripts/install-smoke.mjs ${{ matrix.manager }} packed
