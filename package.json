@@ -22,7 +22,7 @@
     "test:watch": "vitest",
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "npm run typecheck && npm test && npm run build",
+    "prepublishOnly": "node scripts/guard-publish.mjs && npm run typecheck && npm test && npm run build",
     "reference": "node scripts/reference.mjs"
   },
   "dependencies": {

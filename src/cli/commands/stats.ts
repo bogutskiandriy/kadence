@@ -1,4 +1,5 @@
 import { resolveContext, isContext, loadState, type CommandResult } from './task.js';
+import { workloadReport } from '../../core/workload.js';
 import { sprintReport } from '../../core/velocity.js';
 import { TERMINAL_STATUS, CANCELLED_STATUS, type ProjectState } from '../../core/projection.js';
 
@@ -22,6 +23,20 @@ function countBy<T>(items: readonly T[], key: (item: T) => string): Array<[strin
   for (const item of items) counts.set(key(item), (counts.get(key(item)) ?? 0) + 1);
   // Descending by count, then by name, so the order is stable between runs.
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+}
+
+function remainingPoints(state: ProjectState) {
+  // Workload ranks by points. Stats keeps the same count/name order as byAssignee.
+  return workloadReport(state).rows
+    .map(({ assignee, open, openPoints, unestimated }) => ({ assignee, open, openPoints, unestimated }))
+    .sort((a, b) => {
+      if (a.open !== b.open) return b.open - a.open;
+      const left = a.assignee ?? 'unassigned';
+      const right = b.assignee ?? 'unassigned';
+      if (left !== right) return left < right ? -1 : 1;
+      // An actual owner called "unassigned" follows the row for missing owners.
+      return Number(a.assignee !== null) - Number(b.assignee !== null);
+    });
 }
 
 /** Velocity of the sprints that are actually finished, newest first. */
@@ -70,6 +85,7 @@ export function runStats(cwd: string, env: NodeJS.ProcessEnv, options: StatsOpti
         open: 0,
         byStatus: [],
         byAssignee: [],
+        openPointsByAssignee: [],
         blocked: [],
         contested: [],
         velocity: [],
@@ -82,9 +98,19 @@ export function runStats(cwd: string, env: NodeJS.ProcessEnv, options: StatsOpti
   lines.push('', 'By status:');
   for (const [status, n] of byStatus) lines.push(`  ${n}  ${status}`);
 
-  if (byAssignee.length > 0) {
+  const openPointsByAssignee = remainingPoints(state);
+  if (openPointsByAssignee.length > 0) {
     lines.push('', 'Open work by assignee:');
-    for (const [who, n] of byAssignee) lines.push(`  ${n}  ${who}`);
+    for (const { assignee, open, openPoints, unestimated } of openPointsByAssignee) {
+      const who = assignee === 'unassigned' || assignee?.includes('"')
+        ? JSON.stringify(assignee)
+        : assignee ?? 'unassigned';
+      const points = unestimated === open
+        ? 'points unknown'
+        : `${openPoints} ${openPoints === 1 ? 'point' : 'points'}`;
+      const missing = unestimated > 0 ? `, ${unestimated} unestimated` : '';
+      lines.push(`  ${open}  ${who}  ${points}${missing}`);
+    }
   }
 
   // The two lines that are a problem rather than a measurement come last,
@@ -113,6 +139,7 @@ export function runStats(cwd: string, env: NodeJS.ProcessEnv, options: StatsOpti
       open: open.length,
       byStatus: byStatus.map(([status, count]) => ({ status, count })),
       byAssignee: byAssignee.map(([assignee, count]) => ({ assignee, count })),
+      openPointsByAssignee,
       blocked: blocked.map((t) => t.label),
       contested: contested.map((t) => t.label),
       velocity,

@@ -766,7 +766,7 @@ cli
   });
 
 cli
-  .command('stats', 'Where the project stands: counts, blockers, contested claims, velocity')
+  .command('stats', 'Task counts, open points by assignee, blockers, contested claims, velocity')
   .option('--json', 'Machine-readable output for agents')
   .example('  kadence stats')
   .action((options: { json?: boolean }) => {
@@ -774,9 +774,11 @@ cli
   });
 
 cli
-  .command('report [name]', `Reports folded from the journal: ${REPORTS.join(' | ')}`)
+  .command('report [name] [ref]', `Reports folded from the journal: ${REPORTS.join(' | ')}`)
   .option('--list', 'Name every report and what each one answers')
-  .option('--since <days>', 'flow, cfd, attention, daily: window ending today, in calendar days (default 30d; daily 1d)')
+  .option('--since <days>', 'flow, cfd, attention, daily, milestone, forecast — 1–730 days (default 30d, attention 7d, daily 1d)')
+  .option('--items <N>', 'forecast: when will N more tasks finish? Use a positive whole number.')
+  .option('--by <YYYY-MM-DD>', 'forecast: how many tasks will finish by this UTC date?')
   .option('--sprint <name>', 'burndown, burnup, review: a sprint by name, rather than the active one')
   .option('--by-status', 'flow: time in each status and flow efficiency, instead of the usual report')
   .option('--scale <unit>', 'timeline: day | week | month (picked from the span by default)')
@@ -788,6 +790,11 @@ cli
   .example('  kadence report --list               every report, and what it answers')
   .example('  kadence report flow                 cycle time, throughput, aging work')
   .example('  kadence report flow --since 90d')
+  .example('  kadence report forecast --items 12  dates by which 50%, 85% and 95% of simulations finish')
+  .example('  kadence report forecast --by 2027-01-31 --since 60d --html')
+  .example('    Choose one mode. --by returns ascending task counts at p50, p85 and p95.')
+  .example('    The sample ends on the final journal event’s UTC day and includes idle days.')
+  .example('    Forecasts need 10 completed tasks and look ahead up to 730 calendar days.')
   .example('  kadence report cfd                  tasks per column, per day')
   .example('  kadence report attention            work in flight that nobody is moving')
   .example('  kadence report burndown             the active sprint against an even burn')
@@ -797,14 +804,23 @@ cli
   .example('  kadence report review               Sprint Review: the sprint against its goal')
   .example('  kadence report timeline --html      epics as bars: the plan, what happened')
   .example('  kadence report calendar --month 2026-12 --html')
+  .example('  kadence report milestone MS-1       weekly progress by MS-N, name or ULID')
+  .example('  kadence report milestone "Launch 1" --since 30d --html')
+  .example('    History starts at first assignment. A warning appears at 30% unestimated.')
+  .example('    --since samples project throughput only. The range assumes all capacity')
+  .example('    goes to open milestone tasks at the fastest and slowest weekly pace.')
+  .example('    It needs at least two complete UTC weeks with finishes in every week.')
   .example('  kadence report flow --html          the same numbers as a page, with charts')
   .example('  kadence report cfd --html --file docs/cfd.html')
   .example('  kadence report flow --by-status     where the time went, column by column')
   .action(
     (
       name: string | undefined,
+      ref: string | undefined,
       options: {
         since?: string | number;
+        items?: string;
+        by?: string;
         json?: boolean;
         html?: boolean;
         file?: string;
@@ -818,14 +834,15 @@ cli
     ) => {
       emit(
         runReport(process.cwd(), process.env, name, {
-          // Read from argv, not from cac: it coerces before we see it, so `007`
-          // arrives as 7 and `1e2` as 100 — neither is what was typed.
-          ...(options.since === undefined ? {} : { since: rawFlag('since') ?? String(options.since) }),
-          ...(options.list === true ? { list: true } : {}),
+          ...(ref === undefined ? {} : { ref }),
+          ...(options.since === undefined ? {} : { since: String(options.since) }),
+          ...(options.items === undefined ? {} : { items: String(options.items) }),
+          ...(options.by === undefined ? {} : { by: String(options.by) }),
+          ...(options.list === undefined ? {} : { list: options.list }),
           ...(options.sprint === undefined ? {} : { sprint: String(options.sprint) }),
-          ...(options.byStatus === true ? { byStatus: true } : {}),
+          ...(options.byStatus === undefined ? {} : { byStatus: options.byStatus }),
           ...(options.scale === undefined ? {} : { scale: String(options.scale) }),
-          ...(options.all === true ? { all: true } : {}),
+          ...(options.all === undefined ? {} : { all: options.all }),
           ...(options.month === undefined ? {} : { month: rawFlag('month') ?? String(options.month) }),
           ...(options.html === true ? { html: true } : {}),
           ...(options.file === undefined ? {} : { file: String(options.file) }),
@@ -948,7 +965,7 @@ cli
   .option('-d, --description <text>', 'Full description; use quotes for multiple lines')
   .option('--type <type>', `Type: ${TASK_TYPES.join(' | ')}`)
   .option('--priority <level>', `Priority: ${PRIORITIES.join(' | ')}`)
-  .option('-a, --assignee <who>', 'Assignee, e.g. dev@example.com')
+  .option('-a, --assignee <who>', 'Set on add, filter on list or claim (without a ref). Use task assign to reassign.')
   .option('--label <name>', 'Label; repeat the flag for several. On edit, the set becomes exactly this')
   .option('--add-label <name>', 'Add one label, leaving the rest; repeat for several')
   .option('--remove-label <name>', 'Remove one label, leaving the rest; repeat for several')
@@ -1279,6 +1296,16 @@ cli
         case 'edit': {
           if (arg === undefined) {
             emit(usage('Which task?\n  kadence task edit KAD-1 --priority high'), json);
+          }
+          if (options.assignee !== undefined) {
+            emit(
+              usage(
+                'task edit does not support --assignee (-a). Use task assign instead.\n' +
+                  '  kadence task assign KAD-1 dev@example.com\n' +
+                  '  kadence task assign KAD-1 none            to unassign',
+              ),
+              json,
+            );
           }
           const estimate = options.estimate === undefined ? undefined : parseEstimate(options.estimate);
           if (estimate !== undefined && (!Number.isFinite(estimate) || estimate < 0)) {
@@ -1929,6 +1956,25 @@ function unshield(value: unknown): unknown {
   return Array.isArray(value) ? value.map(unshield) : value;
 }
 
+// cac turns --items.0 into an array and can overwrite it with --items
+// before repeat checks run. Only inspect option names, never paths or text
+// after --. Options may precede the command.
+const tokens = parserArgv.slice(2);
+// cac consumes an optional literal true/false after --json. Skip that
+// prefix without mistaking a positional title in 'task add report' for a command.
+const first = tokens.find((token, i) => {
+  if (token === '--json' || token.startsWith('--json=')) return false;
+  const afterJson = tokens[i - 1] === '--json' || tokens[i - 1] === '--json=';
+  return !(afterJson && (token === 'true' || token === 'false'));
+});
+if (first === 'report' || (first?.startsWith('-') && tokens.includes('report'))) {
+  const dotted = tokens.find((token) => /^--[^=]*\./.test(token));
+  if (dotted) {
+    const flag = dotted.split('=')[0]!;
+    emit(usage(`Unknown report option "${flag}". See kadence report --help.`, { received: flag }), wantsJson);
+  }
+}
+
 try {
   cli.parse(parserArgv, { run: false });
   (cli as unknown as { args: unknown[] }).args = [...cli.args.map(unshield), ...afterEnd];
@@ -1950,6 +1996,17 @@ try {
       }),
       wantsJson,
     );
+  }
+  // Forecasts describe one scenario. A repeated flag must never quietly
+  // replace its first value, even when cac negates a previous option.
+  if (cli.matchedCommandName === 'report' && cli.args[0] === 'forecast') {
+    const seen = new Set<string>();
+    for (const token of tokens) {
+      if (!token.startsWith('--')) continue;
+      const flag = token.split('=')[0]!.replace(/^--no-/, '--');
+      if (seen.has(flag)) emit(usage(`Give ${flag} only once for report forecast.`), wantsJson);
+      seen.add(flag);
+    }
   }
   collapseRepeats(cli.options);
   const pending: unknown = cli.runMatchedCommand();

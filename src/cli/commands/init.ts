@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { findRepoRoot } from '../../core/git.js';
 import { eventsDir, dataDir } from '../../core/store.js';
 import { agentReadme, upsertAgentsSection } from '../../agent/contract.js';
 import { findAdrs } from '../adr.js';
-
-const GITIGNORE_ENTRY = '.kadence/state.json';
+import { CACHE_GIT_PATH, cacheGitStatus, isCacheIgnored } from '../cache-git.js';
 
 /**
  * Where agents look for project instructions.
@@ -18,13 +18,23 @@ const GITIGNORE_ENTRY = '.kadence/state.json';
  */
 const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md'] as const;
 
+interface HookResult {
+  agent: HookAgent | 'claude';
+  path: string;
+  installed: boolean;
+  /** Success message, or the reason this file was skipped. */
+  message: string;
+}
+
 export interface InitResult {
   ok: boolean;
   message: string;
   alreadyInitialized: boolean;
   root: string | null;
-  /** What to commit: every file or folder init wrote or changed. */
+  cacheWarnings: string[];
+  /** Paths to review for commit, excluding any potentially exposed cache. */
   written: string[];
+  hooks: HookResult[];
 }
 
 /**
@@ -118,7 +128,7 @@ export interface InitOptions {
   /**
    * Write hooks for exactly `hooksFor`, not also for agents found in use.
    * The guided setup sets it, because there a person has just said which
-   * agents they want — unchecking one has to mean it.
+   * agents they want. In this mode `hooks` controls Claude Code alone.
    */
   exactly?: boolean;
 }
@@ -142,14 +152,17 @@ export function runInit(cwd: string, version = 'dev', options: InitOptions = {})
       message:
         'kadence lives inside a git repository, and there is none here.\n' +
         'Create one and try again:\n  git init',
+      cacheWarnings: [],
       written: [],
+      hooks: [],
     };
   }
 
   const already = existsSync(eventsDir(root));
 
   mkdirSync(eventsDir(root), { recursive: true });
-  ensureGitignore(root);
+  const { appended, warnings: cacheWarnings } = ensureGitignore(root);
+  const cacheNote = cacheWarnings.map((warning) => `\nWarning: ${warning}`).join('');
 
   // Never overwrite the README: the user may have added their own rules.
   const readme = join(dataDir(root), 'README.md');
@@ -159,29 +172,41 @@ export function runInit(cwd: string, version = 'dev', options: InitOptions = {})
   // reads CLAUDE.md instead of it (ADR-009).
   for (const name of INSTRUCTION_FILES) ensureInstructionFile(root, name, version);
 
-  const withHooks = options.hooks !== false;
-  const agents = withHooks
-    ? installAgentHooks(root, options.hooksFor ?? [], options.exactly === true)
-    : { written: [], said: [] };
-  const hookNote = withHooks
-    ? `\n\n${[installSessionHook(root), ...agents.said].join('\n')}` +
-      (agents.written.length === 0 && (options.hooksFor ?? []).length === 0
+  const hooks: HookResult[] = [];
+  if (options.hooks !== false) {
+    const path = '.claude/settings.json';
+    hooks.push({ agent: 'claude', path, ...installSessionHook(root, path) });
+  }
+  // Plain --no-hooks opts out of everything. A guided selection is independent
+  // of whether Claude Code was checked.
+  if (options.hooks !== false || options.exactly) {
+    hooks.push(...installAgentHooks(root, options.hooksFor ?? [], options.exactly));
+  }
+  const hookNote = hooks.length > 0
+    ? `\n\n${hooks.map((h) => hookMessage(root, h)).join('\n')}` +
+      (hooks.length === 1 && !options.exactly
         ? `\nUsing Codex, Cursor or Copilot as well? kadence init --hooks-for codex,cursor,copilot`
         : '')
     : '';
 
-  const toCommit = ['.kadence/', 'AGENTS.md', 'CLAUDE.md'];
-  if (withHooks && hasSessionHook(root)) toCommit.push('.claude/settings.json');
-  toCommit.push(...agents.written);
+  const toCommit = [
+    cacheWarnings.length ? '.kadence/README.md' : '.kadence/',
+    ...INSTRUCTION_FILES,
+    ...(appended ? ['.gitignore'] : []),
+    ...hooks.filter((h) => h.installed).map((h) => h.path),
+  ];
 
   return {
     ok: true,
     alreadyInitialized: already,
     root,
+    cacheWarnings,
     written: toCommit,
+    hooks,
     message: already
-      ? `kadence is already initialised.${hookNote}`
-      : 'kadence is ready.\n\n' +
+      ? `kadence is already initialised.${cacheNote}` +
+        (appended ? '\nReview and commit the new .gitignore entry.' : '') + hookNote
+      : `kadence is ready.${cacheNote}\n\n` +
         '  kadence task add "first task"\n' +
         '  kadence decision add "What we chose" --why "Why we chose it" --rejected "What lost: why"\n' +
         '  kadence board\n\n' +
@@ -231,14 +256,52 @@ const OUR_HOOK_COMMANDS: readonly string[] = ['kadence prime', HOOK_COMMAND];
  */
 const HOOK_MATCHER = 'startup';
 
-interface HookEntry {
-  type?: string;
-  command?: string;
-  timeout?: number;
-}
 interface HookGroup {
-  matcher?: string;
-  hooks?: HookEntry[];
+  matcher?: unknown;
+  hooks: Record<string, unknown>[];
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isObjectList(value: unknown): value is Record<string, unknown>[] {
+  return Array.isArray(value) && value.every(isObject);
+}
+
+/** Check both managed events before either upsert. Other events and hook fields are opaque. */
+function canMergeHooks(hooks: Record<string, unknown>, agent: HookAgent | 'claude'): boolean {
+  if (agent === 'cursor' || agent === 'copilot') {
+    return hooks.sessionStart === undefined || isObjectList(hooks.sessionStart);
+  }
+  return ['SessionStart', 'UserPromptSubmit'].every((event) => {
+    const groups = hooks[event];
+    return groups === undefined || (isObjectList(groups) && groups.every((group) => isObjectList(group.hooks)));
+  });
+}
+
+function hookMessage(root: string, hook: HookResult): string {
+  if (hook.installed) return hook.message;
+  const name = hook.agent === 'claude' ? join(root, hook.path) : hook.path;
+  const label = hook.agent === 'claude' ? 'hooks' : `${hook.agent} hooks`;
+  return `${name} ${hook.message}, so the ${label} were not added. Fix it and run:\n  kadence init --hooks`;
+}
+
+function readHookFile(root: string, rel: string, agent: HookAgent | 'claude'):
+  | { file: Record<string, unknown>; hooks: Record<string, unknown>; path: string }
+  | { warning: string } {
+  const path = join(root, rel);
+  let file: unknown = {};
+  try {
+    file = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    if (error instanceof SyntaxError) return { warning: 'is not valid JSON' };
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { warning: 'could not be read' };
+  }
+  if (!isObject(file)) return { warning: 'has an unsupported root (expected a JSON object)' };
+  const hooks = file.hooks === undefined ? {} : file.hooks;
+  if (!isObject(hooks) || !canMergeHooks(hooks, agent)) return { warning: 'has an unsupported hooks structure' };
+  return { file, hooks, path };
 }
 
 /**
@@ -249,42 +312,26 @@ interface HookGroup {
  * all survive, and running this twice leaves one hook. The format was read from
  * the Claude Code documentation rather than remembered.
  */
-function installSessionHook(root: string): string {
-  const dir = join(root, '.claude');
-  const path = join(dir, 'settings.json');
+function installSessionHook(root: string, rel: string): { installed: boolean; message: string } {
+  const result = readHookFile(root, rel, 'claude');
+  if ('warning' in result) return { installed: false, message: result.warning };
 
-  let settings: Record<string, unknown> = {};
-  if (existsSync(path)) {
-    const raw = readFileSync(path, 'utf8');
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        throw new Error('not an object');
-      }
-      settings = parsed as Record<string, unknown>;
-    } catch {
-      // Never rewrite a file we could not read. A settings file that fails to
-      // parse is usually mid-edit, and replacing it would lose the edit.
-      return `${path} is not valid JSON, so the hooks were not added. Fix it and run:\n  kadence init`;
-    }
-  }
-
-  const hooks = (settings['hooks'] ?? {}) as Record<string, unknown>;
+  const { file, hooks, path } = result;
   const said = [upsertSessionHook(hooks, path), upsertPromptHook(hooks, path)];
-  const changed = said.some((s) => s.changed);
-  if (changed) {
-    settings['hooks'] = hooks;
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  if (said.some((s) => s.changed)) {
+    file.hooks = hooks;
+    writeObject(path, file);
   }
   if (said.every((s) => s.added)) {
     // A first install: one sentence for what happened and what it is for.
-    return (
-      `Added Claude Code hooks to ${path}: prime at session start, and a journal search on each prompt, so the agent sees what is already written down before it greps.\n` +
-      `Without them: delete the two kadence entries there; kadence init --no-hooks will not add them back.`
-    );
+    return {
+      installed: true,
+      message:
+        `Added Claude Code hooks to ${path}: prime at session start, and a journal search on each prompt, so the agent sees what is already written down before it greps.\n` +
+        `Without them: delete the two kadence entries there; kadence init --no-hooks will not add them back.`,
+    };
   }
-  return said.map((s) => s.message).join('\n');
+  return { installed: true, message: said.map((s) => s.message).join('\n') };
 }
 
 interface Upsert {
@@ -295,13 +342,13 @@ interface Upsert {
 }
 
 function groupsOf(hooks: Record<string, unknown>, event: string): HookGroup[] {
-  return Array.isArray(hooks[event]) ? (hooks[event] as HookGroup[]) : [];
+  return (hooks[event] as HookGroup[] | undefined) ?? [];
 }
 
 function upsertSessionHook(hooks: Record<string, unknown>, path: string): Upsert {
   const sessionStart = groupsOf(hooks, 'SessionStart');
   const ours = sessionStart.flatMap((group) =>
-    (Array.isArray(group.hooks) ? group.hooks : []).filter(
+    group.hooks.filter(
       (entry) => typeof entry.command === 'string' && OUR_HOOK_COMMANDS.includes(entry.command),
     ),
   );
@@ -324,7 +371,6 @@ function upsertSessionHook(hooks: Record<string, unknown>, path: string): Upsert
     group = { matcher: HOOK_MATCHER, hooks: [] };
     sessionStart.push(group);
   }
-  if (!Array.isArray(group.hooks)) group.hooks = [];
   group.hooks.push({ type: 'command', command: HOOK_COMMAND, timeout: 60 });
   hooks['SessionStart'] = sessionStart;
   return {
@@ -340,9 +386,7 @@ function upsertSessionHook(hooks: Record<string, unknown>, path: string): Upsert
  */
 function upsertPromptHook(hooks: Record<string, unknown>, path: string): Upsert {
   const groups = groupsOf(hooks, 'UserPromptSubmit');
-  const present = groups.some(
-    (g) => Array.isArray(g.hooks) && g.hooks.some((e) => e.command === PROMPT_HOOK_COMMAND),
-  );
+  const present = groups.some((g) => g.hooks.some((e) => e.command === PROMPT_HOOK_COMMAND));
   if (present) return { changed: false, added: false, message: `The prompt hook is already in ${path}.` };
 
   groups.push({ hooks: [{ type: 'command', command: PROMPT_HOOK_COMMAND, timeout: PROMPT_HOOK_TIMEOUT }] });
@@ -384,17 +428,6 @@ function inUse(root: string, agent: HookAgent): boolean {
   }
 }
 
-/** A JSON object from disk, `{}` when the file is absent, null when it does not parse. */
-function readObject(path: string): Record<string, unknown> | null {
-  if (!existsSync(path)) return {};
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 function writeObject(path: string, value: Record<string, unknown>): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
@@ -409,26 +442,24 @@ function installAgentHooks(
   root: string,
   named: readonly HookAgent[],
   exactly = false,
-): { written: string[]; said: string[] } {
-  const written: string[] = [];
-  const said: string[] = [];
+): HookResult[] {
+  const results: HookResult[] = [];
   for (const agent of HOOK_AGENTS) {
     if (!named.includes(agent) && (exactly || !inUse(root, agent))) continue;
     const rel = agent === 'codex' ? '.codex/hooks.json' : agent === 'cursor' ? '.cursor/hooks.json' : '.github/hooks/kadence.json';
-    const path = join(root, rel);
-    const file = readObject(path);
-    if (file === null) {
-      said.push(`${rel} is not valid JSON, so the ${agent} hooks were not added. Fix it and run:\n  kadence init`);
+    const result = readHookFile(root, rel, agent);
+    if ('warning' in result) {
+      results.push({ agent, path: rel, installed: false, message: result.warning });
       continue;
     }
-    const hooks = (typeof file['hooks'] === 'object' && file['hooks'] !== null ? file['hooks'] : {}) as Record<string, unknown>;
+    const { file, hooks, path } = result;
     let changed = false;
     if (agent === 'codex') {
       // Codex reads Claude Code's own shape, and the same two commands.
       changed = [upsertSessionHook(hooks, rel), upsertPromptHook(hooks, rel)].some((u) => u.changed);
     } else {
       const event = 'sessionStart';
-      const list = Array.isArray(hooks[event]) ? (hooks[event] as Array<Record<string, unknown>>) : [];
+      const list = (hooks[event] as Record<string, unknown>[] | undefined) ?? [];
       const ours = agent === 'cursor' ? 'kadence hook cursor-session' : 'kadence hook copilot-session';
       const field = agent === 'cursor' ? 'command' : 'bash';
       if (!list.some((e) => typeof e[field] === 'string' && (e[field] as string).includes(ours))) {
@@ -442,54 +473,88 @@ function installAgentHooks(
       }
       if (file['version'] === undefined) file['version'] = 1;
     }
-    written.push(rel);
     if (!changed) {
-      said.push(`The ${agent} hooks are already in ${rel}.`);
+      results.push({ agent, path: rel, installed: true, message: `The ${agent} hooks are already in ${rel}.` });
       continue;
     }
     file['hooks'] = hooks;
     writeObject(path, file);
-    said.push(
+    const message =
       agent === 'codex'
         ? `Added Codex hooks to ${rel}: prime at session start and a journal search on each prompt. Codex asks you to trust a project's hooks before it runs them.`
         : agent === 'cursor'
           ? `Added a Cursor sessionStart hook to ${rel}: prime arrives at the start of each session. Cursor cannot add context on each prompt, so search stays in AGENTS.md.`
-          : `Added a Copilot sessionStart hook to ${rel}: prime arrives at the start of each session (Copilot CLI and cloud agent; POSIX shell).`,
-    );
+          : `Added a Copilot sessionStart hook to ${rel}: prime arrives at the start of each session (Copilot CLI and cloud agent; POSIX shell).`;
+    results.push({ agent, path: rel, installed: true, message });
   }
-  return { written, said };
+  return results;
 }
 
-/** Whether `.claude/settings.json` already carries a SessionStart hook of ours. Never throws. */
-function hasSessionHook(root: string): boolean {
-  const path = join(root, '.claude', 'settings.json');
-  if (!existsSync(path)) return false;
-  try {
-    const settings = JSON.parse(readFileSync(path, 'utf8')) as {
-      hooks?: { SessionStart?: HookGroup[] };
-    } | null;
-    const groups = settings?.hooks?.SessionStart;
-    if (!Array.isArray(groups)) return false;
-    return groups.some(
-      (g) =>
-        Array.isArray(g?.hooks) &&
-        g.hooks.some((e) => typeof e?.command === 'string' && OUR_HOOK_COMMANDS.includes(e.command)),
-    );
-  } catch {
-    return false;
-  }
+// Another copy of a root rule helps only if Git says a root negation
+// won. A nested override still wins after an append. On probe failure,
+// leave the file alone and retain the exposed-cache warning.
+function rootNegationWins(root: string): boolean {
+  const result = spawnSync('git', ['check-ignore', '--no-index', '-v', '-z', '--stdin'], {
+    cwd: root,
+    encoding: 'utf8',
+    input: `${CACHE_GIT_PATH}\0`,
+  });
+  if (result.error || result.status !== 0) return false;
+  const [source, , pattern, path] = result.stdout.split('\0');
+  return source === '.gitignore' && path === CACHE_GIT_PATH && pattern?.startsWith('!') === true;
 }
 
-/** state.json is a derived cache and must never reach git (ADR-005). */
-function ensureGitignore(root: string): void {
+// Git ignores symlinked .gitignore files. Never append through one.
+function appendCacheRule(root: string): boolean {
   const path = join(root, '.gitignore');
-  let content = '';
-  if (existsSync(path)) content = readFileSync(path, 'utf8');
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (file && !file.isFile()) return false;
+  const content = file ? readFileSync(path, 'utf8') : '';
 
-  if (content.includes(GITIGNORE_ENTRY)) return;
+  const hasEntry = content.split(/\r?\n/).some((line) => {
+    // Git strips unescaped trailing ASCII spaces. Tabs are literal.
+    const rule = line.replace(/ +$/, '');
+    return rule === CACHE_GIT_PATH || rule === `/${CACHE_GIT_PATH}`;
+  });
+  if (hasEntry && !rootNegationWins(root)) return false;
 
-  const prefix = content.length > 0 && !content.endsWith('\n') ? '\n' : '';
-  writeFileSync(path, `${content}${prefix}${GITIGNORE_ENTRY}\n`, 'utf8');
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const prefix = content && !content.endsWith('\n') ? eol : '';
+  appendFileSync(path, `${prefix}${CACHE_GIT_PATH}${eol}`, 'utf8');
+  return true;
+}
+
+export const CACHE_WARNINGS = {
+  tracked: `${CACHE_GIT_PATH} is tracked. Review staged changes and run kadence doctor before committing.`,
+  unknown: `Could not verify ${CACHE_GIT_PATH}. Run kadence doctor before staging files.`,
+  exposed: `${CACHE_GIT_PATH} is not ignored. Check .gitignore and .kadence/.gitignore for overrides before staging files.`,
+} as const;
+
+/** An ignore rule protects future additions but cannot untrack an existing cache. */
+function ensureGitignore(root: string): { appended: boolean; warnings: string[] } {
+  const status = cacheGitStatus(root);
+  const warnings: string[] = [];
+  let appended = false;
+  if (status === 'ignored') return { appended, warnings };
+  if (status === 'tracked') {
+    warnings.push(CACHE_WARNINGS.tracked);
+  }
+
+  let ignored = status === 'tracked' ? isCacheIgnored(root) : status === 'unknown' ? null : false;
+  if (ignored === false) {
+    try {
+      appended = appendCacheRule(root);
+    } catch {
+      warnings.push('Could not update .gitignore. Check its permissions.');
+    }
+    if (appended) ignored = isCacheIgnored(root);
+  }
+  if (ignored === null) {
+    warnings.push(CACHE_WARNINGS.unknown);
+  } else if (!ignored) {
+    warnings.push(CACHE_WARNINGS.exposed);
+  }
+  return { appended, warnings };
 }
 
 /** Extends an instruction file without touching what a human wrote. */

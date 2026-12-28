@@ -219,6 +219,32 @@ history and is read when you ask. It narrows the answer between three and
 twenty times, measured on real board
 sizes.
 
+### Forecasting delivery
+
+```bash
+kadence report forecast --items 12
+kadence report forecast --by 2027-01-31 --since 60d --json
+kadence report forecast --items 12 --html --file docs/forecast.html
+```
+
+Choose one question. With `--items 12`, p85 is the first UTC date by which
+at least 85% of simulations finished 12 more tasks. With `--by`, p85 is
+the 85th percentile of task counts through the end of that UTC date.
+If p85 is 20, at least 85% of simulations finished **20 or fewer** tasks.
+Planning on 20 could be optimistic. Both modes also show p50 and p95.
+
+The event with the highest ULID sets the UTC date and seeds 10,000
+simulations. The same journal and query give the same results. Starting
+the next day, each simulated day draws a daily completion count from
+the previous 30 calendar days, including the journal date and days with
+zero completions. Use `--since` to sample 1–730 days. This assumes the
+recent pace continues. A short burst of work can skew the forecast.
+
+Fewer than 10 completed tasks in the sample gives an explanation and
+`percentiles: null`. Choose a deadline within 730 days after the journal
+date. A finish date beyond that horizon appears as `null` in JSON.
+The HTML file opens offline.
+
 ### Also in the box
 
 Sprints (`sprint create/close`, with points and hours derived from moves),
@@ -230,6 +256,24 @@ on npm), a self-contained HTML or Markdown export, `compact` for long journals,
 completion. None of it is required, and none of it is the point —
 it is what the journal happens to know. `--help` on each command is the
 reference, and `kadence doc list` is what the journal knows about itself.
+
+### Checking a journal
+
+Run `kadence doctor` from anywhere in the repository. It reads the events
+and rebuilds the derived cache when the journal is readable. Use
+`kadence doctor --json` in scripts.
+
+- `cache.git` reports `ignored`, `exposed`, `tracked` or `unknown` for
+  `.kadence/state.json`. Read `cache.gitHint` before staging changes.
+  An ignore rule cannot untrack a file already in the Git index.
+  A cache warning alone leaves the exit code at 0.
+- Any unreadable entry gives exit code 1 and `journal_damaged`. The cache
+  stays untouched. Back up local changes and inspect the paths in
+  `events.damaged` against Git history or a known good copy before repair.
+- `events.systemic` becomes true only when the damaged share exceeds
+  `events.systemicThreshold` (0.2). One damaged entry among five is exactly
+  20% and still fails the check. One among four also triggers the systemic
+  warning. Unknown event types are counted separately.
 
 ### Removing kadence
 
@@ -248,6 +292,26 @@ global `node_modules`.
 ---
 
 ## For agents
+
+The optional Kadence skill teaches an agent how to find prior decisions,
+claim a task and record what it learned. Install the `kadence` CLI first,
+run `kadence init` once in your project, then choose one way to add the skill.
+
+For Codex, run this in your project directory.
+
+```bash
+npx skills add bogutskiandriy/kadence --skill kadence --agent codex
+```
+
+For Claude Code, run this in a Claude Code session.
+
+```text
+/plugin install kadence --marketplace bogutskiandriy/kadence
+```
+
+To use a local checkout instead, run `claude plugin marketplace add ./` from
+the Kadence repository root, then `claude plugin install kadence@kadence`.
+The plugin supplies the skill. The session hooks come from `kadence init`.
 
 Files first. Every command speaks `--json`, every response carries
 `schema: "kadence/v1"`, stdout is JSON and nothing else, warnings go to stderr.
@@ -436,6 +500,10 @@ npm test            # 1,663 tests; builds dist/cli.js first
 npm run typecheck
 npm run build       # dist/cli.js 149 KB, blessed kept external (82 KB at 0.4.1)
 ```
+
+After editing `agents/kadence/SKILL.md` or bumping the package version, run
+`node scripts/agent-package.mjs` and commit the generated files with the
+change. Run `node scripts/agent-package.mjs --check` to check for drift.
 
 `CLAUDE.md` documents the invariants, the boundaries, and the decisions that
 look arbitrary without their reasoning. Read it before changing the core.

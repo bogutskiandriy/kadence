@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
 import { runTaskAdd, runTaskMove, runTaskAssign } from '../src/cli/commands/task.js';
 import { runSprintCreate, runSprintAdd, runSprintClose, runSprintBurndown } from '../src/cli/commands/sprint.js';
+import { runMilestoneCreate } from '../src/cli/commands/milestone.js';
 import { runReport, REPORTS } from '../src/cli/commands/report.js';
 
 /**
@@ -52,6 +53,7 @@ describe('the catalogue', () => {
     expect(REPORTS).toContain('burndown');
     expect(REPORTS).toContain('velocity');
     expect(REPORTS).toContain('workload');
+    expect(REPORTS).toContain('forecast');
   });
 
   it('lists every report and what each one answers', () => {
@@ -144,12 +146,13 @@ describe('report velocity', () => {
     expect((r.data as { notes: string[] }).notes.join(' ')).toMatch(/stabilis|four to eight/i);
   });
 
-  it('says plainly when no sprint has closed yet', () => {
+  it('explains once why velocity is empty when no sprint has closed yet', () => {
     runSprintCreate(dir, env, 'Sprint 1');
     const r = runReport(dir, env, 'velocity', {}, TODAY);
     expect(r.ok).toBe(true);
     expect((r.data as { rows: unknown[] }).rows).toEqual([]);
-    expect(r.message).toMatch(/no closed sprint/i);
+    expect(r.message.match(/No closed sprint yet\./g)).toHaveLength(1);
+    expect(r.message).toContain('No closed sprint yet. Velocity is what a finished sprint leaves behind.');
   });
 });
 
@@ -184,8 +187,14 @@ describe('report workload', () => {
 describe('every report in the catalogue exports', () => {
   it('writes a page for each one', () => {
     threeSprints();
+    runMilestoneCreate(dir, env, 'Launch', {});
     for (const name of REPORTS) {
-      const r = runReport(dir, env, name, { html: true }, TODAY);
+      const options = {
+        html: true,
+        ...(name === 'milestone' ? { ref: 'MS-1' } : {}),
+        ...(name === 'forecast' ? { items: '10' } : {}),
+      };
+      const r = runReport(dir, env, name, options, TODAY);
       expect(r.ok, `${name} must export`).toBe(true);
       const path = join(dir, `kadence-${name}.html`);
       expect(existsSync(path), `${name} must write a file`).toBe(true);

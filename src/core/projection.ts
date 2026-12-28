@@ -1,4 +1,4 @@
-import type { FlowEvent } from './event.js';
+import { validate, type FlowEvent } from './event.js';
 
 /**
  * Folding the journal into state.
@@ -196,14 +196,9 @@ export interface Sprint {
   goal: string | null;
   /** The event that closed the sprint. Lowest ULID — first-write-wins. */
   closedBy: string | null;
-  /**
-   * Tasks the close moved on to another sprint (`sprint close --carry-to`).
-   *
-   * Recorded in the closing event because membership is a single field on
-   * the task: once a carried task points at the next sprint, only this list
-   * still says it was taken into this one and not finished here — and a
-   * closed sprint's record must not change after the fact (I5).
-   */
+  /** Derived at the winning close, in addition order. Later edits belong to later sprints. */
+  atClose: Array<Pick<Task, 'id' | 'status' | 'estimate' | 'loggedHours'>> | null;
+  /** Tasks the close moved on to another sprint (`sprint close --carry-to`). */
   carried: string[];
   taskIds: string[];
 }
@@ -370,6 +365,8 @@ export interface Doc {
 }
 
 export interface ProjectState {
+  /** Last valid event in ULID order, independent of wall clocks and archive filenames. */
+  lastEvent: Pick<FlowEvent, 'id' | 'ts'> | null;
   tasks: Task[];
   decisions: Decision[];
   documents: Doc[];
@@ -797,7 +794,9 @@ export function project(input: readonly FlowEvent[]): ProjectState {
   const documents = foldDocuments(docRevisions, docLinks, live);
   const goals = foldGoals(goalSets, goalCloses);
 
+  const last = events.findLast((e) => validate(e).length === 0);
   return {
+    lastEvent: last ? { id: last.id, ts: last.ts } : null,
     tasks: ordered,
     decisions: orderedDecisions,
     documents,
@@ -878,6 +877,7 @@ function seedSprint(sprints: Map<string, Sprint>, e: FlowEvent): void {
     goal: readText(data['goal']),
     status: 'planned',
     closedBy: null,
+    atClose: null,
     carried: [],
     taskIds: [],
   });
@@ -1000,6 +1000,15 @@ function apply(
       if (sprint.closedBy === null) {
         sprint.status = 'closed';
         sprint.closedBy = e.id;
+        sprint.atClose = [];
+        // taskIds includes moves out before close. Check the current assignment
+        // here, before any carry-over events can overwrite it.
+        for (const id of sprint.taskIds) {
+          const task = tasks.get(id);
+          if (task?.sprint !== sprint.id) continue;
+          const { status, estimate, loggedHours } = task;
+          sprint.atClose.push({ id, status, estimate, loggedHours });
+        }
         const carried = data['carried'];
         if (Array.isArray(carried)) {
           sprint.carried = carried.filter((x): x is string => typeof x === 'string');

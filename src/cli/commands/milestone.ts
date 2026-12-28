@@ -39,12 +39,12 @@ export function findMilestone(state: ProjectState, ref: string): Milestone | und
   // number when it arrives through a cac option, and a name is a name.
   const needle = String(ref).trim();
   const upper = needle.toUpperCase();
-  return state.milestones.find(
-    (m) => m.id === upper || m.label === upper || m.name.toLowerCase() === needle.toLowerCase(),
-  );
+  // A name can predate the assignment of a matching label.
+  return state.milestones.find((m) => m.id.toUpperCase() === upper || m.label.toUpperCase() === upper)
+    ?? state.milestones.find((m) => m.name.toLowerCase() === needle.toLowerCase());
 }
 
-function milestoneNotFound(state: ProjectState, ref: string): CommandResult {
+export function milestoneNotFound(state: ProjectState, ref: string): CommandResult {
   const known = state.milestones.map((m) => `${m.label} ${m.name}`);
   return failure(
     1,

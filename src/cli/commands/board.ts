@@ -1,5 +1,5 @@
 import { renderBoard, colorsEnabled, page, pageNote } from '../output.js';
-import type { Task, ProjectState } from '../../core/projection.js';
+import type { Task } from '../../core/projection.js';
 import {
   repoRelative,
   resolveContext,
@@ -426,6 +426,11 @@ export function runBoardExport(
 
   const { state, warnings } = loadState(ctx.root, ctx.actor);
 
+  const generatedAt = new Date();
+  const sprint = options.html ? state.sprints.find((s) => s.status === 'active') : undefined;
+  // Only milestone history and burndown need events beyond the cached fold.
+  const events = sprint || state.milestones.length > 0 ? readAll(ctx.root).events : [];
+
   if (options.md === true && options.readme === true) {
     if (options.file !== undefined) {
       return failure(2, 'invalid_argument', '--readme writes into README.md, so --file has nowhere to go.', {
@@ -445,7 +450,7 @@ export function runBoardExport(
         hint: 'kadence board export --md',
       });
     }
-    const updated = upsertBoardSection(readFileSync(path, 'utf8'), boardMarkdown(state));
+    const updated = upsertBoardSection(readFileSync(path, 'utf8'), boardMarkdown(state, generatedAt, events));
     writeFileSync(path, updated, 'utf8');
     return {
       ok: true,
@@ -465,10 +470,11 @@ export function runBoardExport(
     };
   }
 
+  const chart = sprint ? burndown(state, events, sprint, generatedAt.toISOString().slice(0, 10)) : null;
   const content =
     options.html === true
-      ? boardHtml(state, activeBurndown(ctx.root, state))
-      : boardMarkdown(state);
+      ? boardHtml(state, chart, generatedAt, events)
+      : boardMarkdown(state, generatedAt, events);
 
   const written = writeExport(
     ctx.root,
@@ -498,13 +504,6 @@ export function runBoardExport(
       bytes: written.bytes,
     },
   };
-}
-
-/** The chart for the active sprint, or null when there is nothing to draw. */
-function activeBurndown(root: string, state: ProjectState) {
-  const sprint = state.sprints.find((s) => s.status === 'active');
-  if (sprint === undefined) return null;
-  return burndown(state, readAll(root).events, sprint);
 }
 
 /**

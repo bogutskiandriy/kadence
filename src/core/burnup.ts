@@ -1,5 +1,6 @@
 import type { FlowEvent } from './event.js';
-import type { ProjectState, Sprint } from './projection.js';
+import { startedAtEvent, type ProjectState, type Sprint } from './projection.js';
+import { sprintPointTotals } from './velocity.js';
 
 /**
  * Burnup, reconstructed from the journal: scope and done, day by day (KAD-15).
@@ -9,32 +10,37 @@ import type { ProjectState, Sprint } from './projection.js';
  * anything or every finished point was replaced by a new one. Two lines tell
  * them apart.
  *
- * Scope is what was in the sprint at the end of each day, at the estimate it
- * carried that day. The journal records a task entering a sprint and leaving
- * it for another, and a task being cancelled — it has no `sprint.task_removed`,
- * so those two are the only ways scope goes down, and the report says so.
+ * Scope follows membership and estimates at the end of each UTC day.
+ * The closing row uses the accepted close snapshot for both scope and done.
+ * The journal records tasks moving between sprints and being cancelled. It
+ * has no `sprint.task_removed` event for removing a task directly.
  */
 
 export interface BurnupDay {
   date: string;
-  /** Points in the sprint at the end of the day. */
+  /** Points in the sprint at the end of the day, or at the winning close. */
   scope: number;
-  /** Of those, points done at the end of the day. */
+  /** Of those, points done. */
   done: number;
 }
 
 export interface Burnup {
   sprintName: string;
   days: BurnupDay[];
-  /** Scope at the end of the first day. */
+  /** Scope on the first charted day. */
   scopeAtStart: number;
-  /** Scope at the end of the last day charted. */
+  /** Scope at the end of the last charted day, or at the winning close. */
   scopeNow: number;
   /** scopeNow − scopeAtStart: how much the goal grew (negative if it shrank). */
   scopeAdded: number;
-  /** null while the sprint is still open. */
+  /** Points done at the winning close. Null while the sprint is still open. */
   finalDone: number | null;
 }
+
+export const burnupScopeNotes = [
+  'Scope can decrease when an estimate is reduced, a task is cancelled, or a task moves to another sprint.',
+  'The journal has no event for taking a task out of a sprint.',
+] as const;
 
 const DAY_MS = 86_400_000;
 const isoDay = (value: string | number): string => new Date(value).toISOString().slice(0, 10);
@@ -75,6 +81,13 @@ export function burnup(
   // or from `ts` (I1, I2).
   const ordered = [...events].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
+  const ignoredAdditionIds = new Set(state.rejected.map((e) => e.id));
+  if (sprint.status === 'closed') {
+    // Pending additions never became part of the journal's accepted history.
+    for (const e of state.pending) {
+      if (e.type === 'sprint.task_added') ignoredAdditionIds.add(e.id);
+    }
+  }
   const tracks = new Map<string, Track>();
   const track = (id: string): Track => {
     let t = tracks.get(id);
@@ -85,10 +98,19 @@ export function burnup(
     return t;
   };
 
+  let closeDay: string | undefined;
   for (const e of ordered) {
+    // Carry-over writes the next sprint's membership just after the close.
+    // Stop at the closing event, even when both events share the same day.
+    if (e.id === sprint.closedBy) {
+      closeDay = isoDay(e.ts);
+      break;
+    }
     const d = isoDay(e.ts);
     const data = e.data ?? {};
     if (e.type === 'sprint.task_added' && typeof data['task'] === 'string') {
+      // A merged move into a closed sprint leaves the previous membership intact.
+      if (ignoredAdditionIds.has(e.id)) continue;
       track(data['task']).membership.push([d, e.entity]);
     } else if (e.type === 'task.created') {
       if (typeof data['estimate'] === 'number') track(e.entity).estimate.push([d, data['estimate']]);
@@ -97,6 +119,10 @@ export function burnup(
       track(e.entity).estimate.push([d, data['estimate']]);
     } else if (e.type === 'task.moved' && typeof data['to'] === 'string') {
       track(e.entity).status.push([d, data['to']]);
+    } else if (e.type === 'task.cancelled') {
+      track(e.entity).status.push([d, 'cancelled']);
+    } else if (e.type === 'task.reopened') {
+      track(e.entity).status.push([d, startedAtEvent(state.startedChanges, e.id)]);
     }
   }
   // Entries were pushed in ULID order; a day-keyed lookup needs them by day too.
@@ -115,11 +141,19 @@ export function burnup(
     .flatMap(([, t]) => [...t.membership, ...t.estimate, ...t.status].map(([day]) => day))
     .sort()
     .at(-1)!;
-  const rawEnd = sprint.endDate ?? lastActivity;
+  const rawEnd = closeDay ?? sprint.endDate ?? lastActivity;
   const end = sprint.status === 'closed' ? rawEnd : rawEnd < today ? rawEnd : today;
-  if (end < start) return null;
+  const chartStart = closeDay !== undefined && (closeDay < start || closeDay < firstDay) ? closeDay : start;
+  if (end < chartStart) return null;
 
-  const days = eachDay(start, end).map((date) => {
+  const days = eachDay(chartStart, end).map((date) => {
+    // The accepted close freezes replay order, even when event clocks disagree.
+    // Keep using UTC day history for the points before it.
+    if (date === closeDay && sprint.atClose !== null) {
+      const { committed: scope, velocity: done } = sprintPointTotals(sprint.atClose);
+      return { date, scope, done };
+    }
+
     let scope = 0;
     let done = 0;
     for (const [, t] of ever) {
@@ -167,8 +201,7 @@ export function renderBurnup(chart: Burnup, width = 40): string {
   lines.push(
     '',
     '█ done   ░ in the sprint, not done',
-    'Scope goes down only when a task is cancelled or moved to another sprint:',
-    'the journal has no event for taking a task out of a sprint.',
+    ...burnupScopeNotes,
   );
   return lines.join('\n');
 }

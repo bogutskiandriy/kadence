@@ -69,8 +69,8 @@ for a seven-field object. ULID and validation are hand-rolled (ADR-003).
 
 **200 ms is a hard budget for non-interactive commands.** `kadence task add`
 is run dozens of times a day. The TUI is exempt because it starts once and
-lives for minutes — which is why blessed is imported lazily and CI greps
-`dist/cli.js` to prove it never leaks into the fast path.
+lives for minutes. The CLI imports blessed lazily and CI scans the built
+chunks for leaks into the fast path.
 
 **Every board action calls the same function the CLI does.** Duplicating the
 logic would give the board its own idea of what "move" means, and the two
@@ -143,11 +143,12 @@ two commands above.
 ## Commands
 
 ```bash
-npm test           # 1060 tests
+npm test
 npm run typecheck
-npm run build      # single bundle, blessed stays external
-npm run reference  # dist/reference.json — what the site's CLI page is built from
+npm run build
 ```
+
+Maintainers can read the release checklist with `node dist/cli.js doc show DOC-64`.
 
 Tests build the binary first via `globalSetup` — several spawn `dist/cli.js`
 as a real process. A green suite that relies on a leftover `dist/` is a suite

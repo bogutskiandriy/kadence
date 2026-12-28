@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
-import { runTaskAdd, runTaskMove, runTaskAssign, runTaskBlock, runTaskClaim } from '../src/cli/commands/task.js';
+import { runTaskAdd, runTaskMove, runTaskCancel, runTaskAssign, runTaskBlock, runTaskClaim } from '../src/cli/commands/task.js';
 import { runSprintCreate, runSprintStart, runSprintAdd, runSprintClose } from '../src/cli/commands/sprint.js';
 import { runStats } from '../src/cli/commands/stats.js';
 import {
@@ -32,6 +32,89 @@ describe('runStats', () => {
     expect(r.ok).toBe(true);
     expect(r.message).toMatch(/task add/);
     expect(r.data!['tasks']).toBe(0);
+    expect(r.data!['openPointsByAssignee']).toEqual([]);
+  });
+
+  it('has no remaining points rows after all tasks are done or cancelled', () => {
+    runTaskAdd(dir, env, 'Delivered', { assignee: 'zoe', estimate: 5 });
+    runTaskAdd(dir, env, 'Dropped', { estimate: 8 });
+    runTaskMove(dir, env, 'KAD-1', 'done');
+    runTaskCancel(dir, env, 'KAD-2');
+
+    const r = runStats(dir, env, {});
+    expect(r.data!['open']).toBe(0);
+    expect(r.data!['openPointsByAssignee']).toEqual([]);
+    expect(r.message).not.toContain('Open work by assignee');
+  });
+
+  it('keeps counts and sums known open points including blocked work, ordered by count then name', () => {
+    runTaskAdd(dir, env, 'Prerequisite', { assignee: 'zoe', estimate: 2 });
+    runTaskAdd(dir, env, 'Waiting', { assignee: 'zoe', estimate: 3 });
+    runTaskBlock(dir, env, 'KAD-2', 'KAD-1', false);
+    runTaskAdd(dir, env, 'Unknown', { assignee: 'zoe' });
+    runTaskAdd(dir, env, 'Heavy', { assignee: 'bob', estimate: 13 });
+    runTaskAdd(dir, env, 'Free', { assignee: 'alice', estimate: 0 });
+    runTaskAdd(dir, env, 'Delivered', { assignee: 'alice', estimate: 8 });
+    runTaskMove(dir, env, 'KAD-6', 'done');
+    runTaskAdd(dir, env, 'Dropped', { assignee: 'bob' });
+    runTaskCancel(dir, env, 'KAD-7');
+
+    const r = runStats(dir, env, { json: true });
+    expect(r.data).toEqual({
+      schema: 'kadence/v1',
+      ok: true,
+      tasks: 7,
+      open: 5,
+      byStatus: [
+        { status: 'backlog', count: 5 },
+        { status: 'cancelled', count: 1 },
+        { status: 'done', count: 1 },
+      ],
+      byAssignee: [
+        { assignee: 'zoe', count: 3 },
+        { assignee: 'alice', count: 1 },
+        { assignee: 'bob', count: 1 },
+      ],
+      openPointsByAssignee: [
+        { assignee: 'zoe', open: 3, openPoints: 5, unestimated: 1 },
+        { assignee: 'alice', open: 1, openPoints: 0, unestimated: 0 },
+        { assignee: 'bob', open: 1, openPoints: 13, unestimated: 0 },
+      ],
+      blocked: ['KAD-2'],
+      contested: [],
+      velocity: [],
+    });
+    expect(r.message).toMatch(/3  zoe  5 points, 1 unestimated\n  1  alice  0 points\n  1  bob  13 points/);
+  });
+
+  it('shows unknown points when none of the unassigned tasks has an estimate', () => {
+    runTaskAdd(dir, env, 'Unscoped', {});
+    runTaskAdd(dir, env, 'Undecided', {});
+
+    const r = runStats(dir, env, {});
+    expect(r.message).toContain('2  unassigned  points unknown, 2 unestimated');
+    expect(r.data!['openPointsByAssignee']).toEqual([
+      { assignee: null, open: 2, openPoints: 0, unestimated: 2 },
+    ]);
+  });
+
+  it('distinguishes missing owners, unassigned and "unassigned" while preserving legacy counts', () => {
+    runTaskAdd(dir, env, 'Owned', { assignee: 'unassigned', estimate: 8 });
+    runTaskAdd(dir, env, 'Unowned', { estimate: 1 });
+    runTaskAdd(dir, env, 'Quoted owner', { assignee: '"unassigned"', estimate: 3 });
+
+    const r = runStats(dir, env, {});
+    expect(r.data!['byAssignee']).toEqual([
+      { assignee: 'unassigned', count: 2 },
+      { assignee: '"unassigned"', count: 1 },
+    ]);
+    expect(r.data!['openPointsByAssignee']).toEqual([
+      { assignee: '"unassigned"', open: 1, openPoints: 3, unestimated: 0 },
+      { assignee: null, open: 1, openPoints: 1, unestimated: 0 },
+      { assignee: 'unassigned', open: 1, openPoints: 8, unestimated: 0 },
+    ]);
+    expect(r.message).toContain('1  "\\"unassigned\\""  3 points');
+    expect(r.message).toContain('1  unassigned  1 point\n  1  "unassigned"  8 points');
   });
 
   it('counts tasks by status and open work by assignee', () => {

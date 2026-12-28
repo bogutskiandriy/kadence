@@ -8,7 +8,8 @@ import { attentionReport } from '../src/core/attention.js';
 import type { FlowEvent } from '../src/core/event.js';
 import { createUlid } from '../src/core/ulid.js';
 import { runInit } from '../src/cli/commands/init.js';
-import { runTaskAdd, runTaskMove } from '../src/cli/commands/task.js';
+import { runTaskAdd, runTaskBlock, runTaskCancel, runTaskMove } from '../src/cli/commands/task.js';
+import { runPrime } from '../src/cli/commands/prime.js';
 import { runReport, REPORTS } from '../src/cli/commands/report.js';
 
 /**
@@ -205,6 +206,21 @@ describe('attentionReport', () => {
   });
 
   describe('dead_blocker', () => {
+    it('keeps stalled and unowned signals when a blocker reopens', () => {
+      const first = gen();
+      const second = gen();
+      const work = startedOn(1, 2);
+      const events = [
+        created(first, day(1)), created(second, day(1)), ...work.events,
+        ev('task.blocked_by_added', work.id, { blocker: first }, day(3)),
+        ev('task.blocked_by_added', work.id, { blocker: second }, day(3)),
+        moved(first, 'done', day(4)), moved(second, 'done', day(5)),
+      ];
+      expect(kinds(attentionReport(project(events), TODAY), 'KAD-3')).toContain('dead_blocker');
+      events.push(ev('task.reopened', first, {}, day(29)));
+      expect(kinds(attentionReport(project(events), TODAY), 'KAD-3')).toEqual(['stalled', 'unowned']);
+    });
+
     it('reports a task still blocked by work that is already done', () => {
       const blocker = startedOn(1, 2);
       const blocked = startedOn(1, 2, { assignee: 'ana@example.com' });
@@ -303,6 +319,30 @@ describe('kadence report attention', () => {
 
   /** Thirty days on, so work started by the test has had time to go quiet. */
   const inAMonth = (): Date => new Date(Date.now() + 30 * 86_400_000);
+
+  it('shows waiting work in prime and attention only after its final blocker clears', () => {
+    for (const title of ['Design', 'Review', 'Implement']) runTaskAdd(dir, env, title, {});
+    runTaskBlock(dir, env, 'KAD-3', 'KAD-1', false);
+    runTaskBlock(dir, env, 'KAD-3', 'KAD-2', false);
+    runTaskMove(dir, env, 'KAD-1', 'done');
+
+    expect(runReport(dir, env, 'attention', { json: true }).data!['rows']).toEqual([]);
+    expect(runPrime(dir, env, {}).data!['attentionTotal']).toBe(0);
+
+    runTaskCancel(dir, env, 'KAD-2');
+    const prime = runPrime(dir, env, {});
+    const report = runReport(dir, env, 'attention', {});
+    expect(prime.data!['attention']).toEqual([
+      expect.objectContaining({
+        label: 'KAD-3',
+        signals: [{ kind: 'dead_blocker', blockers: ['KAD-1', 'KAD-2'] }],
+      }),
+    ]);
+    expect(prime.message).toMatch(/Needs attention \(1\): +\(kadence report attention\)/);
+    expect(prime.message).not.toContain('Nobody is moving');
+    expect(prime.message).toContain('no longer blocked by KAD-1, KAD-2');
+    expect(report.message).toContain('no longer blocked by KAD-1, KAD-2');
+  });
 
   it('joins the list of reports the command offers', () => {
     const r = runReport(dir, env, 'pie', {});

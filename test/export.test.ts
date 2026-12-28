@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { realpathSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,9 @@ import { runInit } from '../src/cli/commands/init.js';
 import {
   repoRelative,
   runTaskAdd,
+  runTaskBlock,
+  runTaskCancel,
+  runTaskClaim,
   runTaskMove,
   runTaskAssign,
   runTaskCriterionAdd,
@@ -16,6 +19,10 @@ import { runDecisionAdd } from '../src/cli/commands/decision.js';
 import { runSprintCreate, runSprintAdd } from '../src/cli/commands/sprint.js';
 import { runMilestoneCreate, runMilestoneAdd } from '../src/cli/commands/milestone.js';
 import { runBoardExport, runBoardConfig } from '../src/cli/commands/board.js';
+import { runReport } from '../src/cli/commands/report.js';
+import type { EventType } from '../src/core/event.js';
+import { append, compact } from '../src/core/store.js';
+import { ulid } from '../src/core/ulid.js';
 
 /**
  * The static export — the experiment that stands in for a web UI.
@@ -58,6 +65,72 @@ function busyRepo(): void {
     rejected: 'Auto-increment integers',
   });
 }
+
+function exportedCard(label: string): string {
+  expect(runBoardExport(dir, env, { html: true }).ok).toBe(true);
+  const html = readFileSync(join(dir, 'kadence-board.html'), 'utf8');
+  const card = html.split('\n').find((line) =>
+    line.startsWith('<div class="card ') && line.includes(`<span class="label">${label}</span>`),
+  );
+  if (!card) throw new Error(`Missing card for ${label}`);
+  return card;
+}
+
+describe('HTML dependency markers', () => {
+  beforeEach(() => {
+    runTaskAdd(dir, env, 'Build', {});
+    runTaskAdd(dir, env, 'Ship', {});
+    runTaskBlock(dir, env, 'KAD-2', 'KAD-1', false);
+  });
+
+  it('counts only unfinished dependencies and restores the status when the last one clears', () => {
+    runTaskMove(dir, env, 'KAD-2', 'in_progress');
+    runTaskAdd(dir, env, 'Review', {});
+    runTaskBlock(dir, env, 'KAD-2', 'KAD-3', false);
+    runTaskMove(dir, env, 'KAD-1', 'done');
+
+    const mixed = exportedCard('KAD-2');
+    expect(mixed).toContain('blocked by 1');
+    expect(mixed).toContain('card blocked');
+
+    runTaskCancel(dir, env, 'KAD-3');
+    const cleared = exportedCard('KAD-2');
+    expect(cleared).not.toContain('pill danger');
+    expect(cleared).not.toContain('card blocked');
+    expect(cleared).toContain('card in_progress');
+  });
+
+  it.each(['done', 'cancelled'])('hides open dependencies on a %s card', (status) => {
+    if (status === 'done') runTaskMove(dir, env, 'KAD-2', status);
+    else runTaskCancel(dir, env, 'KAD-2');
+
+    const terminal = exportedCard('KAD-2');
+    expect(terminal).not.toContain('blocked by');
+    expect(terminal).toContain(`card ${status}`);
+  });
+
+  it('keeps a manually blocked card red when its dependency is done', () => {
+    runTaskMove(dir, env, 'KAD-2', 'blocked');
+    runTaskMove(dir, env, 'KAD-1', 'done');
+    const manual = exportedCard('KAD-2');
+    expect(manual).toContain('card blocked');
+    expect(manual).not.toContain('blocked by');
+  });
+
+  it('keeps contested styling while a dependency is open and after it clears', () => {
+    runTaskClaim(dir, { KADENCE_ACTOR: 'alice' }, 'KAD-2');
+    runTaskClaim(dir, { KADENCE_ACTOR: 'bob' }, 'KAD-2');
+    const contested = exportedCard('KAD-2');
+    expect(contested).toContain('card contested');
+    expect(contested).toContain('blocked by 1');
+
+    runTaskMove(dir, env, 'KAD-1', 'done');
+    const cleared = exportedCard('KAD-2');
+    expect(cleared).toContain('card contested');
+    expect(cleared).toContain('contested: bob');
+    expect(cleared).not.toContain('blocked by');
+  });
+});
 
 describe('HTML export', () => {
   it('writes one file that opens from disk', () => {
@@ -327,5 +400,151 @@ describe('export arguments', () => {
     const r = runBoardExport(dir, env, { html: true, readme: true });
     expect(r.ok).toBe(false);
     expect(r.error!.code).toBe('invalid_argument');
+  });
+});
+
+describe('Reports in board snapshots', () => {
+  function write(type: EventType, day: string, data: Record<string, unknown>, entity?: string): string {
+    const id = ulid();
+    append(dir, { id, entity: entity ?? id, type, data, actor: 'tester', source: 'agent', ts: day + 'T12:00:00Z' });
+    return id;
+  }
+
+  function reports(format: 'html' | 'md', readme = false): string {
+    const path = join(dir, readme ? 'README.md' : `kadence-board.${format}`);
+    const result = runBoardExport(dir, env, { [format]: true, readme });
+    expect(result.ok).toBe(true);
+    const content = readFileSync(path, 'utf8');
+    expect(result.data).toEqual({
+      schema: 'kadence/v1', ok: true, format, path: realpathSync(path), section: readme, bytes: Buffer.byteLength(content),
+    });
+    const heading = format === 'html' ? '<h2>Reports</h2>' : '## Reports';
+    expect(content.includes(heading), `Missing ${heading}`).toBe(true);
+    const tasks = format === 'html' ? '<h2>Tasks</h2>' : '\n## Tasks';
+    const body = content.split(heading)[1]!.split(tasks)[0]!;
+    for (const name of ['Flow', 'Velocity', 'Cumulative flow (CFD)', 'Milestone progress']) {
+      expect(body).toContain(format === 'html' ? `<h3>${name}</h3>` : `### ${name}`);
+    }
+    return body;
+  }
+
+  function text(body: string): string {
+    return body.replace(/<[^>]+>|[|*]/g, ' ').replace(/\s+/g, ' ');
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  it.each(['html', 'md'] as const)('explains missing samples in %s', (format) => {
+    const body = reports(format);
+    expect(body).toMatch(/cycle time.*no data/i);
+    expect(body).toContain('No closed sprint');
+    expect(body).toMatch(/Cumulative flow[^]*No tasks/);
+    expect(body).toContain('No milestones');
+    expect(body).not.toMatch(/NaN|Infinity/);
+  });
+
+  it.each(['html', 'md'] as const)('shows CFD counts for __proto__ and a removed column in %s', (format) => {
+    write('board.configured', '2025-01-01', { statuses: ['backlog', 'qa', '__proto__', 'done'] });
+    const task = write('task.created', '2025-01-08', { title: 'Ship' });
+    write('task.moved', '2025-01-08', { to: 'qa' }, task);
+    write('task.moved', '2025-01-09', { to: '__proto__' }, task);
+    write('board.configured', '2025-01-10', { statuses: ['backlog', '__proto__', 'done'] });
+    vi.setSystemTime(new Date('2025-01-30T16:15:00Z'));
+
+    const plain = text(reports(format)).replaceAll('\\_', '_');
+    expect(plain).toContain('backlog __proto__ done qa');
+    expect(plain).toContain('2025-01-08 0 0 0 1');
+    expect(plain).toContain('2025-01-30 0 1 0 0');
+  });
+
+  it.each(['html', 'md'] as const)('matches standalone flow, CFD and sprint close figures in %s', (format) => {
+    const sprint = write('sprint.created', '2025-01-01', { name: 'January' });
+    const done = write('task.created', '2025-01-02', { title: 'Build', estimate: 3 });
+    const open = write('task.created', '2025-01-02', { title: 'Ship', estimate: 5 });
+    for (const task of [done, open]) write('sprint.task_added', '2025-01-02', { task }, sprint);
+    write('task.moved', '2025-01-05', { to: 'in_progress' }, done);
+    write('task.moved', '2025-01-10', { to: 'done' }, done);
+    write('sprint.closed', '2025-01-11', {}, sprint);
+    write('task.updated', '2025-01-12', { estimate: 13 }, open);
+    write('task.moved', '2025-01-15', { to: 'in_progress' }, open);
+    write('sprint.created', '2025-01-15', { name: 'Future sprint' });
+    vi.setSystemTime(new Date('2025-01-30T16:15:00Z'));
+
+    expect(runReport(dir, env, 'flow', {}).data).toMatchObject({
+      wip: 1, finished: 1, cycleTime: { p50: 5, n: 1 }, window: { from: '2025-01-01', to: '2025-01-30' },
+    });
+    expect(runReport(dir, env, 'velocity', {}).data).toMatchObject({
+      rows: [{ name: 'January', committed: 8, velocity: 3 }],
+    });
+    expect(runReport(dir, env, 'cfd', {}).data).toMatchObject({
+      days: expect.arrayContaining([expect.objectContaining({
+        date: '2025-01-08', counts: expect.objectContaining({ backlog: 1, in_progress: 1 }),
+      })]),
+    });
+    const body = reports(format);
+    const plain = text(body);
+    expect(plain).toContain('2025-01-01 to 2025-01-30 UTC');
+    expect(plain).toMatch(/WIP 1.*Finished 1.*Cycle time.*p50 5/);
+    expect(plain).toMatch(/Committed.*Finished.*January 8 3.*four to eight/);
+    expect(plain).not.toContain('Future sprint');
+    expect(plain).toContain('2025-01-08 1 0 1 0 0 0 0');
+    expect(plain).toContain('2025-01-30 0 0 1 0 0 1 0');
+    if (format === 'html') {
+      expect(body).toMatch(/2025-01-08.*<div[^>]*width:50%.*<div[^>]*width:50%/);
+      expect(body).not.toMatch(/NaN|Infinity/);
+    }
+  });
+
+  it.each(['html', 'md'] as const)('keeps archived close figures and explains empty and partial scope in %s', (format) => {
+    const closed = write('milestone.created', '2024-12-01', { name: 'Archive' });
+    const old = write('task.created', '2024-12-01', { title: 'Old', estimate: 8 });
+    write('milestone.task_added', '2024-12-01', { task: old }, closed);
+    write('milestone.closed', '2024-12-05', {}, closed);
+    expect(compact(dir, '2025-01').archivedMonths).toContain('2024-12');
+    write('task.updated', '2025-01-01', { estimate: 13 }, old);
+    write('task.moved', '2025-01-10', { to: 'done' }, old);
+    for (const day of ['2025-01-17', '2025-01-24']) {
+      const task = write('task.created', day, { title: 'Other work' });
+      write('task.moved', day, { to: 'done' }, task);
+    }
+    const launch = write('milestone.created', '2025-01-25', { name: 'Launch' });
+    for (const data of [{ title: 'Zero', estimate: 0 }, { title: 'Unknown' }, { title: 'Skip', estimate: 9 }]) {
+      const task = write('task.created', '2025-01-25', data);
+      write('milestone.task_added', '2025-01-25', { task }, launch);
+      if (data.title === 'Skip') write('task.cancelled', '2025-01-25', {}, task);
+    }
+    write('milestone.created', '2025-01-25', { name: 'Later' });
+    vi.setSystemTime(new Date('2025-01-30T16:15:00Z'));
+    expect(runReport(dir, env, 'milestone', { ref: 'Launch' }).data).toMatchObject({
+      forecastRange: { from: '2025-02-07', to: '2025-02-13' }, unestimatedRatio: 0.5,
+    });
+    const plain = text(reports(format));
+    expect(plain).toMatch(/Archive.*closed.*2024-12-05.*Scope 8.*Remaining 8.*Open tasks 1 of 1.*No forecast/i);
+    expect(plain).toMatch(/Launch.*Scope 0.*Remaining 0.*Open tasks 2 of 2.*Unestimated 1 of 2.*30%/i);
+    expect(plain).toMatch(/2025-02-07 to 2025-02-13 UTC.*full pace.*no new tasks/);
+    expect(plain).toMatch(/Later.*milestone is empty/);
+  });
+
+  it('escapes report labels and preserves the README around repeated exports', () => {
+    runBoardConfig(dir, env, 'backlog,<b>|qa,done', undefined, '<b>|qa');
+    const sprint = write('sprint.created', '2025-01-01', { name: 'Week <script>|<!-- kadence:board:end -->' });
+    write('sprint.closed', '2025-01-02', {}, sprint);
+    write('milestone.created', '2025-01-02', { name: 'Ship <img>|<!-- kadence:board:begin -->' });
+    runTaskAdd(dir, env, 'Test', {});
+    const html = reports('html');
+    expect(html).not.toMatch(/<script|<img|<b>|style="[^"]*qa/);
+    expect(html).toContain('&lt;b&gt;|qa');
+    expect(html).toContain('Week &lt;script&gt;');
+    expect(html).toContain('Ship &lt;img&gt;');
+    const path = join(dir, 'README.md');
+    writeFileSync(path, 'Before\n<!-- kadence:board:begin -->\nold\n<!-- kadence:board:end -->\nAfter\n');
+    reports('md', true);
+    const md = reports('md', true);
+    expect(md).toContain('&lt;b&gt;\\|qa');
+    expect(md).toContain('Week &lt;script&gt;\\|&lt;!--');
+    expect(md).toContain('Ship &lt;img&gt;\\|&lt;!--');
+    const file = readFileSync(path, 'utf8');
+    expect(file.match(/<!-- kadence:board:/g)).toHaveLength(2);
+    expect(file).toMatch(/^Before\n[^]*\nAfter\n$/);
   });
 });

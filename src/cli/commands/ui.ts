@@ -17,6 +17,7 @@ import {
   runSprintAdd,
   runSprintBurndown,
 } from './sprint.js';
+import { runReport } from './report.js';
 import { editText, canUseEditor } from '../editor.js';
 import { currentBranch, defaultBaseBranch, eventIdsOnBranch } from '../../core/git.js';
 import { runTaskEdit } from './task.js';
@@ -108,6 +109,8 @@ export async function runUi(cwd: string, env: NodeJS.ProcessEnv): Promise<Comman
     // single status line an action gets.
     sprintStatus: () => runSprintStatus(cwd, env).message,
     burndown: () => runSprintBurndown(cwd, env, undefined).message,
+    flow: () => runReport(cwd, env, 'flow', {}).message,
+    velocity: () => runReport(cwd, env, 'velocity', {}).message,
     sprintStart: () => messageOf(runSprintStart(cwd, env, undefined)),
     sprintClose: () => messageOf(runSprintClose(cwd, env)),
   });

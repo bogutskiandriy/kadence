@@ -8,6 +8,7 @@
   "homepage": "https://kadence.guru",
   "repository": "https://github.com/bogutskiandriy/kadence.git",
   "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
   "keywords": [
     "tasks",
     "decisions",

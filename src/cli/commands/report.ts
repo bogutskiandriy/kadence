@@ -1,5 +1,7 @@
 import { resolveContext, isContext, loadState, failure, type CommandResult } from './task.js';
 import { burndownFor, reportSprint, activeSprint, findSprintByName } from './sprint.js';
+import { findMilestone, milestoneNotFound } from './milestone.js';
+import { milestoneReport, type MilestoneReport } from '../../core/milestone-report.js';
 import { sprintReview, dailyScrum, type SprintReview, type DailyScrum } from '../../core/scrum.js';
 import { timeline, SCALES, type Scale, type Timeline, type TimelineBar } from '../../core/timeline.js';
 import { calendar, isMonth, type Calendar } from '../../core/calendar.js';
@@ -10,8 +12,10 @@ import { renderBurndown } from '../../core/burndown.js';
 import { velocitySeries, type VelocitySeries } from '../../core/velocity.js';
 import { workloadReport, type WorkloadReport } from '../../core/workload.js';
 import { flowReport, timeInStatus, renderTimeInStatus, cfdReport, type FlowReport, type CfdReport, type Percentiles } from '../../core/flow.js';
-import { attentionReport, describeSignal, type AttentionReport } from '../../core/attention.js';
-import { flowHtml, cfdHtml, attentionHtml, burndownHtml, burnupHtml, timeInStatusHtml, velocityHtml, workloadHtml, reviewHtml, dailyHtml, timelineHtml, calendarHtml } from '../../export/report-html.js';
+import { attentionReport, describeAttention, describeSignal, type AttentionReport } from '../../core/attention.js';
+import { flowHtml, cfdHtml, attentionHtml, burndownHtml, burnupHtml, timeInStatusHtml, velocityHtml, workloadHtml, reviewHtml, dailyHtml, timelineHtml, calendarHtml, milestoneHtml, forecastHtml } from '../../export/report-html.js';
+import { ForecastInputError, forecastReport, type ForecastQuery } from '../../core/forecast.js';
+import { forecastView, renderForecast } from '../../export/forecast.js';
 import { writeExport } from '../write-export.js';
 
 /**
@@ -23,7 +27,7 @@ import { writeExport } from '../write-export.js';
  * started boundary it used, so a number is never quoted without its terms.
  */
 
-export const REPORTS = ['flow', 'cfd', 'attention', 'burndown', 'velocity', 'workload', 'burnup', 'review', 'daily', 'timeline', 'calendar'] as const;
+export const REPORTS = ['flow', 'cfd', 'attention', 'burndown', 'velocity', 'workload', 'burnup', 'review', 'daily', 'timeline', 'calendar', 'milestone', 'forecast'] as const;
 export type ReportName = (typeof REPORTS)[number];
 
 /**
@@ -37,7 +41,7 @@ export type ReportName = (typeof REPORTS)[number];
 export const CATALOGUE: ReadonlyArray<{ name: ReportName; answers: string }> = [
   { name: 'flow', answers: 'How long work takes, how much is in flight, and what is aging.' },
   { name: 'cfd', answers: 'Where work piles up: tasks per column at the end of each day.' },
-  { name: 'attention', answers: 'Work in flight that nobody is moving, and why.' },
+  { name: 'attention', answers: 'Work that has gone quiet and tasks whose blockers have all cleared.' },
   { name: 'burndown', answers: 'Whether a sprint is on track against an even burn.' },
   { name: 'velocity', answers: 'Committed against completed, sprint by sprint, as a range.' },
   { name: 'workload', answers: 'Who is carrying what right now, unassigned work included.' },
@@ -46,6 +50,8 @@ export const CATALOGUE: ReadonlyArray<{ name: ReportName; answers: string }> = [
   { name: 'daily', answers: 'Daily Scrum: progress toward the Sprint Goal, what moved since yesterday, what is blocked.' },
   { name: 'timeline', answers: 'What should be done when, by epic: the plan, what happened, and where the two disagree.' },
   { name: 'calendar', answers: 'One month by day: epics across the days they span, due dates, sprint and milestone dates.' },
+  { name: 'milestone', answers: 'MS-N, name or ULID. Weekly scope, remaining points and a completion range.' },
+  { name: 'forecast', answers: 'When will --items N tasks finish, or how many will finish --by YYYY-MM-DD?' },
 ];
 
 /**
@@ -55,7 +61,7 @@ export const CATALOGUE: ReadonlyArray<{ name: ReportName; answers: string }> = [
  * them. The `--json` catalogue keeps `REPORTS` order — agents depend on it.
  */
 const LIST_ORDER: { team: ReportName[]; sprint: ReportName[] } = {
-  team: ['attention', 'flow', 'cfd', 'timeline', 'calendar'],
+  team: ['attention', 'flow', 'cfd', 'timeline', 'calendar', 'milestone', 'forecast'],
   sprint: ['daily', 'review', 'burndown', 'burnup', 'velocity', 'workload'],
 };
 
@@ -65,13 +71,18 @@ function listLine(name: ReportName): string {
 }
 
 /** The ones the window means something for. */
-const WINDOWED: ReadonlyArray<string> = ['flow', 'cfd', 'attention', 'daily'];
+const WINDOWED: ReadonlyArray<string> = ['flow', 'cfd', 'attention', 'daily', 'milestone', 'forecast'];
 
 /** The Daily Scrum looks back one day; `--since 3` covers a weekend. */
 const DEFAULT_DAILY_DAYS = 1;
 
 export interface ReportOptions {
-  /** `30d`, `14`, `90d` — calendar days ending today. */
+  /** Positional milestone reference (MS-N, ULID or name). */
+  ref?: string;
+  /** Forecast modes. Keep the count as typed until we validate it. */
+  items?: string;
+  by?: string;
+  /** Calendar days ending today, or on the journal date for a forecast. */
   since?: string;
   json?: boolean;
   /** Name the catalogue instead of running anything. */
@@ -106,6 +117,7 @@ const MAX_WINDOW_DAYS = 730;
 export function parseSince(
   value: string | undefined,
   fallback: number = DEFAULT_WINDOW_DAYS,
+  example = 'flow',
 ): number | CommandResult {
   if (value === undefined) return fallback;
   const m = /^(\d+)\s*d?$/i.exec(value.trim());
@@ -116,7 +128,7 @@ export function parseSince(
   if (!Number.isInteger(n) || n < 1 || n > MAX_WINDOW_DAYS) {
     return failure(2, 'invalid_argument', `--since takes a number of days from 1 to ${MAX_WINDOW_DAYS}, like 30d, got "${value}".`, {
       received: value,
-      hint: 'kadence report flow --since 30d',
+      hint: `kadence report ${example} --since 30d`,
     });
   }
   return n;
@@ -187,10 +199,7 @@ export function renderCfd(r: CfdReport): string {
 
 export function renderAttention(r: AttentionReport): string {
   const lines: string[] = [];
-  lines.push(
-    `Attention, as of ${r.asOf} UTC. Work past "${r.started}" that nobody is moving \u2014 ` +
-      `silent or ownerless for ${r.threshold} days or more, or blocked by work that is already done.`,
-  );
+  lines.push(`Attention, as of ${r.asOf} UTC. ${describeAttention(r)}`);
 
   if (r.rows.length > 0) {
     lines.push('');
@@ -211,13 +220,12 @@ export function renderAttention(r: AttentionReport): string {
 export function renderVelocity(v: VelocitySeries): string {
   const lines: string[] = [];
   lines.push('Velocity, oldest first. Points taken into a sprint against points finished.');
+  lines.push('');
   if (v.rows.length === 0) {
-    lines.push('', '  No closed sprint yet.');
     for (const note of v.notes) lines.push(`  ${note}`);
     return lines.join('\n');
   }
 
-  lines.push('');
   const width = Math.max(8, ...v.rows.map((r) => r.name.length));
   lines.push(`  ${'Sprint'.padEnd(width)}  Committed  Finished  Carried`);
   for (const row of v.rows) {
@@ -407,6 +415,70 @@ export function renderCalendar(c: Calendar): string {
   return lines.join('\n');
 }
 
+export function renderMilestone(r: MilestoneReport): string {
+  const { milestone, weeklyRemaining, unestimatedRatio, forecastRange, window } = r;
+  const last = weeklyRemaining.at(-1);
+  const lines = [
+    `Milestone ${milestone.label} — ${milestone.name} (${milestone.status} as of ${r.asOf} UTC)`,
+    milestone.due === null ? 'No due date.' : `Due ${milestone.due}.`,
+  ];
+  if (last) {
+    lines.push(`${last.remaining} of ${last.scope} known points remaining · ${last.open} of ${last.tasks} tasks open`);
+    if (unestimatedRatio !== null) {
+      const percent = unestimatedRatio.toLocaleString('en', { style: 'percent', maximumFractionDigits: 2 });
+      lines.push(`Unestimated tasks in scope — ${last.unestimated} of ${last.tasks} (${percent})`);
+    }
+  }
+  if (forecastRange) lines.push(`Estimated completion — ${forecastRange.from} to ${forecastRange.to} UTC.`);
+  lines.push(...r.notes);
+
+  if (last) {
+    lines.push(
+      '',
+      'Weekly progress in known points and task counts (UTC)',
+      '  Week of     As of       Scope  Remaining  Tasks  Open  Unestimated',
+    );
+    for (const w of weeklyRemaining) {
+      lines.push(
+        `  ${w.week}  ${w.date}  ${String(w.scope).padStart(5)}  ${String(w.remaining).padStart(9)}  ` +
+          `${String(w.tasks).padStart(5)}  ${String(w.open).padStart(4)}  ${String(w.unestimated).padStart(11)}`,
+      );
+    }
+  }
+  if (milestone.status !== 'closed') {
+    lines.push('', `Project throughput, ${window.from} to ${window.to} UTC (${window.days}d)`);
+    if (r.throughput.length === 0) lines.push('  No complete weeks in this window.');
+    else {
+      lines.push('  Week of     Tasks finished (Monday–Sunday)');
+      for (const w of r.throughput) lines.push(`  ${w.week}  ${w.finished}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+const DEADLINE_HINT = 'Use --by YYYY-MM-DD for a real date 1 to 730 calendar days after the final journal event’s UTC date.';
+
+function forecastQuery({ items, by }: ReportOptions): ForecastQuery | CommandResult {
+  // Validate the syntax before quoting the query in command hints. The fold
+  // checks that the date exists and falls in the journal's forecast horizon.
+  if (by !== undefined && items === undefined) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(by)) return { by };
+    return failure(2, 'invalid_argument', '--by takes a UTC date in YYYY-MM-DD format.', {
+      received: by, hint: DEADLINE_HINT,
+    });
+  }
+  if (items !== undefined && by === undefined) {
+    const count = Number(items);
+    if (/^\d+$/.test(items) && Number.isSafeInteger(count) && count > 0) return { items: count };
+    return failure(2, 'invalid_argument', '--items must be a positive safe integer.', {
+      received: items, hint: 'kadence report forecast --items 12',
+    });
+  }
+  return failure(2, 'invalid_argument', 'Choose exactly one of --items N or --by YYYY-MM-DD.', {
+    hint: 'kadence report forecast --items 12',
+  });
+}
+
 export function runReport(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -414,6 +486,21 @@ export function runReport(
   options: ReportOptions,
   today: Date = new Date(),
 ): CommandResult {
+  if (name !== 'forecast' && (options.items !== undefined || options.by !== undefined)) {
+    return failure(2, 'invalid_argument', '--items and --by apply only to report forecast.', {
+      hint: 'kadence report forecast --items 12',
+    });
+  }
+  if (name === 'forecast' && options.list !== undefined) {
+    return failure(2, 'invalid_argument', '--list takes no forecast query.', { hint: 'kadence report --list' });
+  }
+  if (options.ref !== undefined && (name !== 'milestone' || options.list === true)) {
+    const message = options.list ? '--list takes no reference.' : 'Only report milestone takes a reference.';
+    return failure(2, 'invalid_argument', message, {
+      received: options.ref,
+      hint: options.list ? 'kadence report --list' : 'kadence report milestone MS-1',
+    });
+  }
   // The catalogue is not data, so it answers outside a repository too.
   if (options.list === true) {
     return {
@@ -428,7 +515,7 @@ export function runReport(
         'Sprint and team:',
         ...LIST_ORDER.sprint.map(listLine),
         '',
-        'Each takes --json, and --html to write it as a page with charts.',
+        'Each takes --json for data and --html for an offline page.',
         '  kadence report flow --html',
       ].join('\n'),
       data: { schema: 'kadence/v1', ok: true, reports: CATALOGUE },
@@ -444,6 +531,21 @@ export function runReport(
     );
   }
 
+  const ref = options.ref ?? '';
+  if (name === 'milestone' && !ref.trim()) {
+    return failure(2, 'invalid_argument', 'Which milestone? Give an MS-N label, a name or a ULID.', {
+      hint: 'kadence report milestone MS-1',
+    });
+  }
+  const query = name === 'forecast' ? forecastQuery(options) : undefined;
+  if (query && 'exitCode' in query) return query;
+  const forecastCommand = query && ('items' in query ? `forecast --items ${query.items}` : `forecast --by ${query.by}`);
+  if (name === 'milestone' && options.file !== undefined && options.html !== true) {
+    return failure(2, 'invalid_argument', '--file requires --html.', {
+      hint: 'kadence report milestone MS-1 --html --file docs/milestone.html',
+    });
+  }
+
   // A window that changes nothing is a number quoted without its terms, which
   // is the one thing every report here is written to avoid. Say so instead.
   if (options.since !== undefined && !WINDOWED.includes(name)) {
@@ -454,7 +556,7 @@ export function runReport(
       { received: options.since, allowed: WINDOWED, hint: `kadence report ${name}` },
     );
   }
-  if (options.byStatus === true && name !== 'flow') {
+  if (options.byStatus !== undefined && (options.byStatus || name === 'forecast') && name !== 'flow') {
     return failure(2, 'invalid_argument', `--by-status applies to flow, not to ${name}.`, {
       hint: 'kadence report flow --by-status',
     });
@@ -480,7 +582,7 @@ export function runReport(
     });
   }
 
-  if (options.all === true && name !== 'timeline') {
+  if (options.all !== undefined && (options.all || name === 'forecast') && name !== 'timeline') {
     return failure(2, 'invalid_argument', `--all applies to timeline, not to ${name}.`, {
       hint: 'kadence report timeline --all',
     });
@@ -501,8 +603,14 @@ export function runReport(
   const since = parseSince(
     options.since,
     name === 'attention' ? DEFAULT_IDLE_DAYS : name === 'daily' ? DEFAULT_DAILY_DAYS : DEFAULT_WINDOW_DAYS,
+    name === 'milestone' ? 'milestone MS-1' : forecastCommand,
   );
   if (typeof since !== 'number') return since;
+  if (forecastCommand && options.file !== undefined && options.html !== true) {
+    return failure(2, 'invalid_argument', '--file requires --html.', {
+      hint: `kadence report ${forecastCommand} --since ${since}d --html --file docs/forecast.html`,
+    });
+  }
 
   const ctx = resolveContext(cwd, env);
   if (!isContext(ctx)) return ctx;
@@ -516,7 +624,20 @@ export function runReport(
   }
 
   let rendered: Rendered;
-  if (name === 'attention') {
+  let exportCommand = name;
+  if (query) {
+    exportCommand = `${forecastCommand} --since ${since}d`;
+    try {
+      const r = forecastReport(state, query, since);
+      const view = forecastView(r, since);
+      rendered = { data: r, message: renderForecast(view), html: () => forecastHtml(view, exportCommand) };
+    } catch (err) {
+      if (!(err instanceof ForecastInputError)) throw err;
+      const hint = err.message.startsWith('--by ') ? DEADLINE_HINT
+        : 'Check the final journal event’s timestamp and keep the forecast window within years 0001 through 9999.';
+      return failure(2, 'invalid_argument', err.message, { hint });
+    }
+  } else if (name === 'attention') {
     const r = attentionReport(state, today, since);
     rendered = { data: r, message: renderAttention(r), html: () => attentionHtml(r, today) };
   } else if (name === 'cfd') {
@@ -579,6 +700,12 @@ export function runReport(
     const t = timeline(state, today);
     const r = calendar(state, t, month);
     rendered = { data: { calendar: r }, message: renderCalendar(r), html: () => calendarHtml(r, today, t.undated) };
+  } else if (name === 'milestone') {
+    const milestone = findMilestone(state, ref);
+    if (!milestone) return milestoneNotFound(state, ref);
+    const r = milestoneReport(state, readAll(ctx.root).events, milestone, today, since);
+    rendered = { data: r, message: renderMilestone(r), html: () => milestoneHtml(r, today) };
+    exportCommand = `milestone ${milestone.label}`;
   } else if (name === 'velocity') {
     const r = velocitySeries(state);
     rendered = { data: r, message: renderVelocity(r), html: () => velocityHtml(r, today) };
@@ -599,7 +726,7 @@ export function runReport(
       options.file,
       `kadence-${name}.html`,
       rendered.html(),
-      `kadence report ${name} --html --file docs/${name}.html`,
+      `kadence report ${exportCommand} --html --file docs/${name}.html`,
     );
     if ('exitCode' in written) return written;
     return {

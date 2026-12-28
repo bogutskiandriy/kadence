@@ -2,6 +2,75 @@
 
 ## [Unreleased]
 
+### Added
+
+- The Claude Code plugin now includes the Kadence icon for directory listings.
+- `kadence report forecast --items 12` estimates finish dates.
+  Use `--by YYYY-MM-DD` for ascending task counts at p50, p85 and p95.
+  The final event in ULID order anchors 10,000 simulations. The sample
+  includes idle days and needs 10 completed tasks. Use `--since 30d`
+  to set the sample window, `--json` for data or `--html` for an offline page.
+- In `kadence ui`, press `s` then `f` for Flow or `v` for Velocity, even
+  without an active sprint. Scroll with the arrow keys or Page Up and
+  Page Down. Esc returns to the selected card.
+- `kadence board export --html` and `--md` now include flow and cumulative
+  flow for the last 30 days, velocity for up to eight closed sprints and
+  progress for each milestone. The HTML charts work offline without scripts.
+  Use `--md --readme` to refresh the same reports in your README.
+- `kadence report milestone MS-1` shows weekly scope and remaining known
+  points from the first task assignment through today or milestone close.
+  Completed tasks stay in scope. Cancelled, deleted and transferred tasks
+  drop out from the date they leave the milestone.
+  A quoted name or ULID also works. Use `--json` for the data or
+  `--html --file docs/launch.html` for a standalone page. A warning appears
+  when at least 30% of tasks in scope lack estimates. Zero counts as estimated.
+  `--since 30d` sets the throughput window only (1–730 days, default 30).
+  The completion range uses the open task count and the fastest and slowest
+  complete UTC weeks, assuming the whole project works on this milestone
+  and scope stays fixed. It needs two complete weeks, no week with zero
+  finishes and an open milestone with work left.
+- `kadence stats` shows remaining points and tasks without estimates beside
+  each assignee’s open task count. `stats --json` keeps `byAssignee` and adds
+  an `openPointsByAssignee` array. Each row gives the `assignee` (`null` for
+  unassigned work), the number of open tasks (`open`), the sum of known
+  estimates (`openPoints`) and the count without estimates (`unestimated`).
+  Zero is a known estimate. Done and cancelled tasks are excluded.
+- Install the Kadence skill from the repository with the Skills CLI or
+  Claude Code's plugin marketplace. Both use the same instructions.
+
+### Fixed
+
+- Cumulative flow reports and board exports now count tasks in columns
+  named `__proto__` and include removed columns that held tasks at the end
+  of a day in the report window.
+- The npm package now includes `dist/reference.json` generated from its own
+  CLI. The release attaches the same file, and the CLI is executable on Unix.
+- Install checks reject a mismatched CLI version, failed commands that
+  print plausible JSON, and a task list that returns a different task.
+  They stop if installation fails or the local executable is missing.
+- In `kadence ui`, the selection follows a visible task after a claim,
+  status change or reload. Dragging across another card moves the card
+  you picked up. Clicking a card after scrolling sideways keeps its status.
+- Help fits the terminal after a resize. Arrow and page keys scroll help,
+  sprint reports and task notes on the first press.
+- Clicking Okay saves the text in a board or detail prompt. Cancel and
+  Escape still discard the edit.
+- `task edit` rejects `--assignee` and `-a` before applying other fields
+  or opening the editor. Use `kadence task assign KAD-1 dev@example.com`
+  to change the owner or `kadence task assign KAD-1 none` to clear it.
+- Closed sprint totals keep the estimates and status recorded at close.
+  Moving work out before close removes it from the sprint list. Carrying
+  it forward at close preserves it in the original sprint. Burnup and
+  burndown charts end on the actual closing day.
+- Timeline and calendar reports keep an epic’s explicit deadline when
+  all its children start later. The timeline still flags the conflict.
+  The same rule protects a planned start when the work ends earlier.
+- Task details, filtered trees, exported HTML cards and the live terminal
+  board count only open dependencies. Finished tasks lose the warning,
+  and JSON retains the original links for reopening.
+- `prime` and `report attention` flag cleared blockers only when every
+  listed dependency is done or cancelled. Reopening one clears the alert.
+
 ## [0.12.2] — 2026-12-17
 
 ### Security

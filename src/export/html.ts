@@ -1,9 +1,12 @@
 import type { ProjectState, Task } from '../core/projection.js';
 import { TERMINAL_STATUS, CANCELLED_STATUS } from '../core/projection.js';
+import { makeBlockerCounter } from '../core/query.js';
 import { sprintReport } from '../core/velocity.js';
 import type { Burndown } from '../core/burndown.js';
 import { isOpen } from '../core/projection.js';
-import { esc } from './page.js';
+import type { FlowEvent } from '../core/event.js';
+import { boardReports, type BoardReports } from './board-reports.js';
+import { BASE_STYLE, esc, page } from './page.js';
 
 /**
  * The board as one self-contained HTML file.
@@ -18,31 +21,24 @@ import { esc } from './page.js';
  * the kill condition in docs/product/feature-adoption-2026-09.md applies.
  */
 
-/** Light and dark both, from one declaration: the reader's setting decides. */
-const STYLE = `
-:root {
-  color-scheme: light dark;
-  --bg: #ffffff; --fg: #1a1a1a; --muted: #6b6b6b; --line: #e2e2e2;
-  --card: #fafafa; --accent: #2d6cdf; --done: #2e7d32; --warn: #b26a00;
-  --danger: #c62828;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #17181a; --fg: #e8e8e8; --muted: #9a9a9a; --line: #2e2f33;
-    --card: #1f2023; --accent: #6ea8fe; --done: #7bc47f; --warn: #e0a458;
-    --danger: #ef6b6b;
-  }
-}
-* { box-sizing: border-box; }
-body {
-  margin: 0; padding: 2rem 1.5rem; background: var(--bg); color: var(--fg);
-  font: 15px/1.55 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-}
-main { max-width: 1100px; margin: 0 auto; }
-h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
-h2 { font-size: 1.05rem; margin: 2rem 0 .75rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
-.stamp { color: var(--muted); font-size: .85rem; margin-bottom: 1.5rem; }
-.stamp code { background: var(--card); padding: .1rem .3rem; border-radius: 3px; }
+const STYLE = BASE_STYLE + `
+.rows { overflow-x: auto; }
+.reports { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.reports h3 { font-size: 1rem; margin: 1.3rem 0 .4rem; }
+.reports h4 { margin: 1rem 0 .4rem; }
+.reports p { margin: .4rem 0; font-size: .85rem; color: var(--muted); }
+.overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); gap: 1.5rem; }
+.overview section { min-width: 0; }
+.overview h3 { margin-top: 0; }
+.reports dl { margin: .6rem 0; display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
+.reports dt { font-size: .78rem; color: var(--muted); }
+.reports dd { margin: 0; font-weight: 600; }
+.reports table { overflow-wrap: normal; }
+.reports td:first-child { min-width: 6rem; overflow-wrap: anywhere; }
+.cfd th { white-space: nowrap; text-transform: none; letter-spacing: normal; }
+.cfd th i { display: inline-block; width: .6rem; height: .6rem; margin-right: .3rem; border-radius: 2px; }
+.cfd td:nth-child(2) { width: 100%; min-width: 9rem; vertical-align: middle; }
+.stack { display: flex; height: .75rem; background: var(--line); border-radius: 3px; overflow: hidden; }
 .columns { display: flex; gap: .75rem; align-items: flex-start; overflow-x: auto; padding-bottom: .5rem; }
 .column { flex: 1 1 0; min-width: 190px; }
 .column h3 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 .5rem; }
@@ -53,15 +49,6 @@ h2 { font-size: 1.05rem; margin: 2rem 0 .75rem; padding-bottom: .3rem; border-bo
 .card.done { border-left-color: var(--done); }
 .card.blocked, .card.contested { border-left-color: var(--danger); }
 .card.in_progress { border-left-color: var(--accent); }
-.pill { display: inline-block; font-size: .72rem; padding: .05rem .35rem; border-radius: 3px; border: 1px solid var(--line); margin-right: .25rem; }
-.pill.danger { color: var(--danger); border-color: var(--danger); }
-.pill.warn { color: var(--warn); border-color: var(--warn); }
-.bar { background: var(--line); border-radius: 3px; height: .55rem; overflow: hidden; }
-.bar > span { display: block; height: 100%; background: var(--accent); }
-.bar.done > span { background: var(--done); }
-table { border-collapse: collapse; width: 100%; font-size: .88rem; }
-th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); font-weight: 600; font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; }
 .chart { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; }
 .chart div { display: flex; gap: .5rem; align-items: center; }
 .chart .day { color: var(--muted); width: 3.5rem; }
@@ -70,8 +57,6 @@ th { color: var(--muted); font-weight: 600; font-size: .78rem; text-transform: u
 .decision .why { color: var(--muted); }
 .criteria { list-style: none; margin: .35rem 0 0; padding: 0; font-size: .8rem; color: var(--muted); }
 .criteria li.checked { color: var(--done); }
-.empty { color: var(--muted); }
-footer { margin-top: 2.5rem; color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line); padding-top: .75rem; }
 `;
 
 function bar(done: number, total: number, extraClass = ''): string {
@@ -79,15 +64,15 @@ function bar(done: number, total: number, extraClass = ''): string {
   return `<div class="bar ${extraClass}"><span style="width:${pct}%"></span></div>`;
 }
 
-function card(task: Task, state: ProjectState): string {
+function card(task: Task, state: ProjectState, openBlockers: number): string {
   const pills: string[] = [];
   if (task.contestedBy.length > 0) {
     pills.push(`<span class="pill danger">contested: ${esc(task.contestedBy.join(', '))}</span>`);
   } else if (task.claimedBy !== null) {
     pills.push(`<span class="pill">claimed ${esc(task.claimedBy)}</span>`);
   }
-  if (task.blockedBy.length > 0) {
-    pills.push(`<span class="pill danger">blocked by ${task.blockedBy.length}</span>`);
+  if (openBlockers > 0) {
+    pills.push(`<span class="pill danger">blocked by ${openBlockers}</span>`);
   }
   if (task.criteria.length > 0) {
     const done = task.criteria.filter((c) => !isOpen(c)).length;
@@ -120,7 +105,7 @@ function card(task: Task, state: ProjectState): string {
           )
           .join('')}</ul>`;
 
-  const cls = task.contestedBy.length > 0 ? 'contested' : task.blockedBy.length > 0 ? 'blocked' : esc(task.status);
+  const cls = task.contestedBy.length > 0 ? 'contested' : openBlockers > 0 ? 'blocked' : esc(task.status);
   return [
     `<div class="card ${cls}">`,
     `<span class="label">${esc(task.label)}</span>`,
@@ -132,11 +117,75 @@ function card(task: Task, state: ProjectState): string {
   ].join('');
 }
 
+function metrics(values: Record<string, string | number>): string {
+  const pairs = Object.entries(values).map(([key, value]) =>
+    `<div><dt>${esc(key)}</dt><dd>${esc(String(value))}</dd></div>`,
+  );
+  return `<dl>${pairs.join('')}</dl>`;
+}
+
+function cumulativeFlow({ statuses, caption, rows, peak }: BoardReports['cfd']): string {
+  const intro = `<h3>Cumulative flow (CFD)</h3><p>${esc(caption)}</p>`;
+  if (!peak) return intro + '<p class="empty">No tasks in this window.</p>';
+
+  // Colours follow column order. Every segment also has an exact count in the row.
+  const color = (i: number) => `var(--s${i % 8 + 1})`;
+  const heads = statuses.map((name, i) =>
+    `<th class="num" scope="col"><i style="background:${color(i)}"></i>${esc(name)}</th>`,
+  );
+  const body = rows.map(({ date, counts }) => {
+    const segments = counts.map((n, i) => {
+      if (!n) return '';
+      const width = Math.round(100_000 * n / peak) / 1000;
+      return `<div style="background:${color(i)};width:${width}%"></div>`;
+    });
+    const cells = counts.map((n) => `<td class="num">${n}</td>`);
+    return `<tr><th scope="row">${esc(date)}</th>` +
+      `<td><div class="stack" aria-hidden="true">${segments.join('')}</div></td>${cells.join('')}</tr>`;
+  });
+  return intro + '<div class="rows"><table class="cfd"><thead><tr><th>Date</th><th>Distribution</th>' +
+    heads.join('') + '</tr></thead><tbody>' + body.join('\n') + '</tbody></table></div>';
+}
+
+function reportHtml({ flow, velocity, cfd, milestoneCaption, milestones }: BoardReports): string {
+  const parts = [
+    '<h2>Reports</h2><div class="reports">',
+    '<div class="overview"><section><h3>Flow</h3>',
+    `<p>${esc(flow.caption)}</p>`, metrics(flow.metrics),
+    ...flow.notes.map((note) => `<p>${esc(note)}</p>`),
+    '</section><section><h3>Velocity</h3>',
+  ];
+  if (velocity.rows.length) {
+    parts.push(
+      '<div class="rows"><table><thead><tr><th>Closed sprint</th><th class="num">Committed points</th>' +
+      '<th class="num">Finished points</th><th class="num">Carried points</th></tr></thead><tbody>',
+    );
+    for (const row of velocity.rows) {
+      parts.push(
+        `<tr><td>${esc(row.name)}</td><td class="num">${row.committed}</td>` +
+        `<td class="num">${row.velocity}</td><td class="num">${row.carriedOver}</td></tr>`,
+      );
+    }
+    parts.push('</tbody></table></div>');
+  }
+  for (const note of velocity.notes) parts.push(`<p>${esc(note)}</p>`);
+  parts.push('</section></div>', cumulativeFlow(cfd));
+  parts.push('<h3>Milestone progress</h3>', `<p>${esc(milestoneCaption)}</p>`);
+  for (const m of milestones) {
+    parts.push(`<h4>${esc(m.title)}</h4>`);
+    if (m.metrics) parts.push(metrics(m.metrics));
+    parts.push(`<p>${m.notes.map(esc).join(' ')}</p>`);
+  }
+  parts.push('</div>');
+  return parts.join('\n');
+}
+
 export function boardHtml(
   state: ProjectState,
   /** Passed in rather than computed: this module never reads the journal. */
   chart: Burndown | null = null,
   generatedAt: Date = new Date(),
+  events?: readonly FlowEvent[],
 ): string {
   const stamp = generatedAt.toISOString().slice(0, 16).replace('T', ' ');
   const parts: string[] = [];
@@ -186,7 +235,7 @@ export function boardHtml(
 
     if (state.milestones.length > 0) {
       parts.push('<h2>Milestones</h2>');
-      parts.push('<table><tr><th>Milestone</th><th>Due</th><th>Progress</th><th>Points</th><th>Tasks</th></tr>');
+      parts.push('<div class="rows"><table><tr><th>Milestone</th><th>Due</th><th>Progress</th><th>Points</th><th>Tasks</th></tr>');
       for (const m of state.milestones) {
         parts.push(
           `<tr><td>${esc(m.name)}${m.status === 'closed' ? ' <span class="pill">closed</span>' : ''}</td>` +
@@ -194,12 +243,15 @@ export function boardHtml(
             `<td>${m.donePoints}/${m.totalPoints}</td><td>${m.doneTasks}/${m.totalTasks}</td></tr>`,
         );
       }
-      parts.push('</table>');
+      parts.push('</table></div>');
     }
+
+    parts.push(reportHtml(boardReports(state, generatedAt, events)));
 
     if (hasTasks) {
     parts.push('<h2>Tasks</h2>');
     parts.push('<div class="columns">');
+    const countBlockers = makeBlockerCounter(state.tasks);
     const shown = [...state.statuses, ...state.orphanStatuses];
     for (const status of shown) {
       const tasks = state.tasks.filter((t) => t.status === status);
@@ -207,7 +259,7 @@ export function boardHtml(
       parts.push('<div class="column">');
       parts.push(`<h3>${esc(status)} (${tasks.length})</h3>`);
       if (tasks.length === 0) parts.push('<p class="empty">—</p>');
-      for (const task of tasks) parts.push(card(task, state));
+      for (const task of tasks) parts.push(card(task, state, countBlockers(task)));
       parts.push('</div>');
     }
     parts.push('</div>');
@@ -234,21 +286,5 @@ export function boardHtml(
       'Generated by kadence from the event journal. No server, no network.</footer>',
   );
 
-  return [
-    '<!doctype html>',
-    '<html lang="en">',
-    '<head>',
-    '<meta charset="utf-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    '<title>kadence board</title>',
-    `<style>${STYLE}</style>`,
-    '</head>',
-    '<body>',
-    '<main>',
-    ...parts,
-    '</main>',
-    '</body>',
-    '</html>',
-    '',
-  ].join('\n');
+  return page('kadence board', STYLE, parts);
 }

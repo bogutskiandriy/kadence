@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -32,6 +32,9 @@ delete env['KADENCE_SOURCE'];
 function repo(withAdrs = false): void {
   execFileSync('git', ['init', '-q'], { cwd: dir });
   execFileSync('git', ['config', 'user.email', 'lead@acme.dev'], { cwd: dir });
+  const empty = join(dir, 'empty-excludes');
+  writeFileSync(empty, '');
+  execFileSync('git', ['config', 'core.excludesFile', empty], { cwd: dir });
   mkdirSync(join(dir, '.claude'));
   writeFileSync(join(dir, '.claude', 'settings.json'), '{}');
   if (!withAdrs) return;
@@ -85,7 +88,7 @@ describe('A1 · a person, no ADRs', () => {
     expect(screen).toContain('“should we switch to MongoDB?”');
     expect(screen).toContain('rejected this before: “MongoDB”');
     expect(screen).toContain('Bring in a teammate');
-    expect(screen).toContain('git add .kadence/ AGENTS.md CLAUDE.md .claude/settings.json');
+    expect(screen).toContain('git add .kadence/ AGENTS.md CLAUDE.md .gitignore .claude/settings.json');
 
     const [d] = decisions();
     expect(d).toMatchObject({ title: 'Postgres, not MongoDB', why: 'orders and stock change in one transaction', rejected: 'MongoDB', source: 'human' });
@@ -102,6 +105,68 @@ describe('A1 · a person, no ADRs', () => {
 });
 
 describe('the recommended setup', () => {
+  it('warns about a tracked cache before offering narrow staging advice', async () => {
+    repo();
+    mkdirSync(join(dir, '.kadence'));
+    writeFileSync(join(dir, '.kadence/state.json'), '{}');
+    execFileSync('git', ['add', '-f', '--', '.kadence/state.json'], { cwd: dir });
+
+    const { code, screen } = await guided(ENTER, ENTER);
+    expect(code).toBe(0);
+    expect(screen).toMatch(/state\.json.*tracked/i);
+    expect(screen).toContain('kadence doctor');
+    expect(screen).not.toMatch(/git add .*\.kadence\/(?:\s|$)/m);
+    expect(screen).toMatch(/git add .*\.gitignore/);
+    expect(screen).toContain('git diff --cached');
+    expect(screen).not.toContain('git commit -m');
+  });
+
+  it('shows the nested override and stages only journal files when a decision is added', async () => {
+    repo();
+    mkdirSync(join(dir, '.kadence'));
+    writeFileSync(join(dir, '.kadence/.gitignore'), '!state.json\n');
+    const { code, screen } = await guided(ENTER, 'Choose Postgres', ENTER, 'transactions', ENTER, 'MongoDB', ENTER);
+    expect(code).toBe(0);
+    expect(screen).toMatch(/state\.json.*not ignored/i);
+    expect(screen).toContain('.kadence/.gitignore');
+    expect(screen).not.toMatch(/git add .*\.kadence\/(?:\s|$)/m);
+    expect(screen).toMatch(/git add .*\.kadence\/events\//);
+  });
+
+  it('warns for each skipped hook file and only marks installed hooks for commit', async () => {
+    repo();
+    const claude = '  {"hooks":{"SessionStart":[{"hooks":[{"command":"kadence prime"}]}],"UserPromptSubmit":{}}}\n';
+    writeFileSync(join(dir, '.claude/settings.json'), claude);
+    mkdirSync(join(dir, '.cursor'));
+    writeFileSync(join(dir, '.cursor/hooks.json'), '{');
+    mkdirSync(join(dir, '.codex'));
+
+    const { code, screen } = await guided(ENTER, ENTER);
+    expect(code).toBe(0);
+    expect(screen).not.toContain('Claude Code hooks');
+    expect(screen).not.toContain('Cursor hooks');
+    expect(screen).toContain('Codex hooks');
+    expect(screen.replaceAll('\\', '/')).toMatch(/\.claude\/settings\.json.*unsupported/i);
+    expect(screen).toMatch(/\.cursor\/hooks\.json.*not valid JSON/i);
+    expect(screen.match(/kadence init --hooks\b/g)).toHaveLength(2);
+    expect(screen.match(/git add .+/)?.[0]).toBe('git add .kadence/ AGENTS.md CLAUDE.md .gitignore .codex/hooks.json');
+    expect(readFileSync(join(dir, '.claude/settings.json'), 'utf8')).toBe(claude);
+    expect(readFileSync(join(dir, '.cursor/hooks.json'), 'utf8')).toBe('{');
+    expect(existsSync(join(dir, '.codex/hooks.json'))).toBe(true);
+  });
+
+  it('does not promise automatic context or tell someone to remove hooks when all were skipped', async () => {
+    repo();
+    writeFileSync(join(dir, '.claude/settings.json'), '{"hooks":null}');
+    const { code, screen } = await guided(ENTER, 'Choose Postgres', ENTER, 'transactions', ENTER, 'MongoDB', ENTER);
+    expect(screen).not.toContain('Tomorrow, a teammate asks');
+    expect(code).toBe(0);
+    expect(screen).toContain('kadence init --hooks');
+    expect(screen).not.toContain('reads what we decided on its own');
+    expect(screen).not.toContain('hook entries');
+    expect(screen.match(/git add .+/)?.[0]).toBe('git add .kadence/ AGENTS.md CLAUDE.md .gitignore');
+  });
+
   it('always includes Claude Code, as plain init does, even where only other agents show', async () => {
     // Found re-taking the site's screenshot: .codex and .cursor but no .claude
     // made "Recommended" mean Cursor and Codex only, and wrote no Claude Code
@@ -149,6 +214,29 @@ describe('A2 · a person, a repository with ADRs', () => {
 });
 
 describe('A3 · a person who customizes', () => {
+  it('installs Codex alone when Claude Code is unchecked', async () => {
+    repo();
+    mkdirSync(join(dir, '.codex'));
+    const { code, screen } = await guided(DOWN, ENTER, SPACE, ENTER, ENTER, ENTER, ENTER);
+    expect(code).toBe(0);
+    expect(readFileSync(join(dir, '.claude/settings.json'), 'utf8')).toBe('{}');
+    expect(existsSync(join(dir, '.codex/hooks.json'))).toBe(true);
+    expect(screen).toContain('Codex hooks');
+    expect(screen).not.toContain('Claude Code hooks');
+    expect(screen.match(/git add .+/)?.[0]).toBe('git add .kadence/ AGENTS.md CLAUDE.md .gitignore .codex/hooks.json');
+  });
+
+  it('explains that retrying a skipped custom selection uses default agents', async () => {
+    repo();
+    mkdirSync(join(dir, '.codex'));
+    writeFileSync(join(dir, '.codex/hooks.json'), '{"hooks":[] }');
+    const { code, screen } = await guided(DOWN, ENTER, SPACE, ENTER, ENTER, ENTER, ENTER);
+    expect(code).toBe(0);
+    expect(screen).toContain('kadence init --hooks');
+    expect(screen).toMatch(/Claude Code and detected agents/);
+    expect(readFileSync(join(dir, '.claude/settings.json'), 'utf8')).toBe('{}');
+  });
+
   it('writes hooks for exactly the agents chosen, and the columns and definition of done picked', async () => {
     repo(true);
     // Customize · agents: uncheck Cursor, check Codex · columns: todo → doing → done ·
@@ -202,6 +290,56 @@ describe('A4 · a person who says not now, or stops halfway', () => {
 });
 
 describe('A5 · init again, as a checkup', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each([
+    ['tracked', /state\.json.*tracked/i],
+    ['exposed', /state\.json.*not ignored/i],
+    ['unknown', /could not verify.*state\.json/i],
+  ] as const)('warns when the cache is %s without recommending a commit after ADR import', async (status, warning) => {
+    repo(true);
+    runInit(dir, 'test');
+    const ignore = join(dir, '.gitignore');
+    if (status === 'tracked') {
+      writeFileSync(join(dir, '.kadence/state.json'), 'staged cache');
+      execFileSync('git', ['add', '-f', '--', '.kadence/state.json'], { cwd: dir });
+    } else if (status === 'exposed') {
+      writeFileSync(ignore, '!.kadence/state.json\n');
+    } else {
+      const index = join(dir, 'broken-index');
+      writeFileSync(index, 'truncated');
+      vi.stubEnv('GIT_INDEX_FILE', index);
+    }
+    const rules = readFileSync(ignore, 'utf8');
+
+    const { code, screen } = await guided(ENTER);
+    expect(code).toBe(0);
+    expect(screen).toMatch(warning);
+    expect(screen).toContain('git add .kadence/events/');
+    expect(screen).toContain('git diff --cached');
+    expect(screen).not.toContain('git commit -m');
+    expect(readFileSync(ignore, 'utf8')).toBe(rules);
+    if (status === 'tracked') {
+      const staged = execFileSync('git', ['show', ':.kadence/state.json'], { cwd: dir, encoding: 'utf8' });
+      expect(staged).toBe('staged cache');
+    }
+  });
+
+  it('reports agent detection without assuming hook installation or writing settings', async () => {
+    repo();
+    mkdirSync(join(dir, '.cursor'));
+    writeFileSync(join(dir, '.claude/settings.json'), '{"hooks":null}');
+    runInit(dir, 'test', { hooks: false });
+
+    const { code, screen } = await guided();
+    expect(code).toBe(0);
+    expect(screen).toContain('Claude Code, Cursor');
+    expect(screen).not.toContain('read it at session start');
+    expect(screen).not.toContain('reads what we decided on its own');
+    expect(readFileSync(join(dir, '.claude/settings.json'), 'utf8')).toBe('{"hooks":null}');
+    expect(existsSync(join(dir, '.cursor/hooks.json'))).toBe(false);
+  });
+
   it('says what is in place and offers the ADRs not in the journal yet', async () => {
     repo(true);
     runInit(dir, 'test');
@@ -213,6 +351,7 @@ describe('A5 · init again, as a checkup', () => {
     expect(screen).toContain('This repository already keeps a journal.');
     expect(screen).toContain('2 of 3 not in the journal yet');
     expect(screen).toContain('only you have written to it');
+    expect(screen).toContain('git add .kadence/events/');
     expect(screen).toContain('git commit -m "Record our ADRs as decisions"');
     expect(decisions().map((d) => d.title)).toEqual(['Postgres for orders', 'REST, not GraphQL', 'Deploy on Fly.io']);
   });
@@ -229,6 +368,14 @@ describe('A5 · init again, as a checkup', () => {
 });
 
 describe('the width of the terminal', () => {
+  it('never prints an empty git add command on a narrow terminal', async () => {
+    repo();
+    columns = 20;
+    const { screen } = await guided(ENTER, ENTER);
+    expect(screen).not.toMatch(/git add\s*$/m);
+    expect(screen).toContain('git add .gitignore');
+  });
+
   it('keeps every line of the setup inside an 80-column terminal', async () => {
     // The outro's Undo line wrapped mid-word in a 107-column terminal
     // ("hook e / ntries") — seen in the hero recording, not in the suite.

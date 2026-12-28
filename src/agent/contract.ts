@@ -337,7 +337,7 @@ const ERROR_MEANINGS: Record<ErrorCode, string> = {
   doc_not_found: 'No document carries that ULID or DOC-N label.',
   note_not_found: 'No note carries that ULID. A note has no label, so KAD-N and DEC-N never name one.',
   journal_damaged:
-    'An event file could not be read, so the state is missing whatever it held. `events.damaged` names the files; git has every version of them.',
+    'At least one journal entry could not be read. Check `events.damaged` for the affected paths and back up local changes before recovery.',
   nothing_ready:
     'Nothing can be started right now: the board is empty, or every open task is blocked or claimed by someone else. The message says which.',
 };
@@ -454,6 +454,37 @@ export function buildContract(version: string): Record<string, unknown> {
           donePoints: 'Progress is measured in points, the same unit as velocity and burndown.',
         },
       },
+      forecastReport: {
+        required: [
+          'schema', 'ok', 'report', 'query', 'asOf', 'window', 'started', 'lastEventId', 'sampleSize',
+          'simulations', 'horizonDays', 'unit', 'notes', 'percentiles',
+        ],
+        notes: {
+          query: 'Exactly one of {items: positive integer} or {by: YYYY-MM-DD}. The deadline includes the full UTC day.',
+          asOf: 'UTC date of the final event in ULID order. Its lastEventId seeds the simulation. Both are null on an empty journal.',
+          window: 'Inclusive {from, to, days} ending on asOf, null on an empty journal. --since takes 1–730 calendar days, default 30d.',
+          sampleSize: 'Completed tasks in the window. Each simulated day draws a historical daily count with replacement, including zero days.',
+          simulations: '10000 paths starting the day after asOf. Fewer than 10 completed tasks gives 0 simulations and an explanation in notes.',
+          horizonDays: '730 calendar days. The deadline must fall within this interval after asOf.',
+          unit: 'calendar days for --items, tasks for --by.',
+          percentiles: 'Ascending nearest ranks {p50, p85, p95}, or null for insufficient history. For --items each UTC date is when that share of simulations finished, or null beyond the horizon. For --by these are task counts. A higher percentile gives a higher or equal count, without a guaranteed minimum.',
+        },
+      },
+      milestoneReport: {
+        required: [
+          'schema', 'ok', 'report', 'milestone', 'asOf', 'weeklyRemaining', 'unestimatedRatio',
+          'window', 'throughput', 'forecastRange', 'notes',
+        ],
+        notes: {
+          milestone: 'Identity and metadata only {id, label, name, due, status}. Counts are in weeklyRemaining.',
+          asOf: 'UTC day of the report or the milestone close. A closed milestone keeps its progress at close.',
+          weeklyRemaining: 'From first assignment, one row per UTC week {week, date, scope, remaining, tasks, open, unestimated}. Week starts Monday. Date is the snapshot day. Scope and remaining are known points for all and open tasks respectively. Counts exclude cancelled tasks. Zero is an estimate.',
+          unestimatedRatio: 'Fraction of all tasks in scope without estimates at the latest snapshot, null for empty scope. Notes warn at 30% or more.',
+          window: 'Project throughput only. --since takes 1–730 days ending today, default 30d. History is never trimmed.',
+          throughput: 'Project tasks finished per complete UTC Monday–Sunday week {week, finished}. Empty for closed milestones.',
+          forecastRange: 'Inclusive UTC {from, to}. With tomorrow as day one, open task count and the fastest and slowest weeks give the start of the earliest finishing week and the end of the latest. Assumes full project pace with no new work. Null if closed, no open tasks, fewer than two complete weeks or any week with zero finishes. See notes.',
+        },
+      },
       criterion: {
         required: ['n', 'text', 'checked', 'checkedBy'],
         notes: {
@@ -495,7 +526,7 @@ export function buildContract(version: string): Record<string, unknown> {
       attention: {
         required: ['schema', 'ok', 'report', 'threshold', 'started', 'asOf', 'rows', 'notes'],
         notes: {
-          rows: 'One row per task, however many signals it carries. `signals[].kind` is one of stalled, unowned, stale_claim, dead_blocker.',
+          rows: 'One row per task, however many signals it carries. `signals[].kind` is one of stalled, unowned, stale_claim, dead_blocker. dead_blocker requires at least one blocker and all listed blockers done or cancelled.',
           threshold: 'Days of silence before work counts as stalled, and the age a claim must reach. From `--since`; the default is 7, not the 30 a window report uses.',
           asOf: 'The UTC day the question was asked. This report is the one answer that changes without the journal changing.',
         },
@@ -515,7 +546,7 @@ export function buildContract(version: string): Record<string, unknown> {
           ready: 'A count, not a list. `kadence ready --json` returns the list.',
           sprint: 'null without an active sprint, else {name, endDate, daysLeft, goal}; `goal` is the Sprint Goal or null.',
           productGoal: 'The Product Goal in force, {label, text}, or null. One at a time; `kadence goal --json` has its history.',
-          attention: 'Work in flight that nobody is moving, at most three, `attentionTotal` is the real count. Empty when there is nothing \u2014 and then the human output says nothing at all. `kadence report attention --json` returns the rest.',
+          attention: 'Up to three tasks with stalled work, missing owners, stale claims or fully cleared blockers. `attentionTotal` is the full count. `kadence report attention --json` returns the rest.',
         },
       },
       decision: {
@@ -632,7 +663,7 @@ export function buildContract(version: string): Record<string, unknown> {
       {
         name: 'task edit',
         summary:
-          'Change fields. Labels move as deltas: --add-label and --remove-label change one and leave the rest, --label makes the set exactly what you pass. Prefer the first two \u2014 a whole set passed from two branches is two people’s intent, and only the difference is recorded (ADR-013).',
+          'Change fields. This command rejects `--assignee`. Use `task assign` to change or clear the assignee. Labels move as deltas: --add-label and --remove-label change one and leave the rest, --label makes the set exactly what you pass. Prefer the first two \u2014 a whole set passed from two branches is two people’s intent, and only the difference is recorded (ADR-013).',
         args: ['refs'],
         flags: ['--title', '--description', '--type', '--priority', '--due', '--estimate', '--label', '--add-label', '--remove-label', '--start', '--json'],
         json: true,
@@ -741,7 +772,7 @@ export function buildContract(version: string): Record<string, unknown> {
       {
         name: 'report attention',
         summary:
-          'Work past the started boundary that nobody is moving: stalled, unowned, held by a stale claim, or blocked by something already done. `--since` is days of silence, default 7. `--html` writes it as one self-contained page.',
+          'Stalled or unowned work, stale claims and tasks whose listed blockers have all cleared. `--since` is days of silence, default 7. `--html` writes it as one self-contained page.',
         flags: ['--since', '--html', '--file', '--json'],
         json: true,
       },
@@ -802,6 +833,21 @@ export function buildContract(version: string): Record<string, unknown> {
         json: true,
       },
       {
+        name: 'report forecast',
+        summary:
+          'Choose --items N for finish dates or --by YYYY-MM-DD for task counts. Uses recent daily throughput and a fixed seed from the journal. See forecastReport for p50, p85, p95 and limits. --html returns a file receipt.',
+        flags: ['--items', '--by', '--since', '--html', '--file', '--json'],
+        json: true,
+      },
+      {
+        name: 'report milestone',
+        summary:
+          'Weekly progress by MS-N, name or ULID. milestone holds {id, label, name, due, status}. weeklyRemaining holds scope, remaining points and task counts from first assignment. Notes warn at 30% unestimated. --since samples project throughput for a completion range from open task count and the fastest and slowest complete weeks. See milestoneReport for limits. --html returns a file receipt.',
+        args: ['ref'],
+        flags: ['--since', '--html', '--file', '--json'],
+        json: true,
+      },
+      {
         name: 'compact',
         summary:
           'Fold months older than --keep-months into one archive file each. Same events, faster cold start; an archived month is one file, so compact on one branch and merge before compacting on another.',
@@ -811,14 +857,14 @@ export function buildContract(version: string): Record<string, unknown> {
       {
         name: 'doctor',
         summary:
-          'Fold the whole journal whatever the cache says, put the result in .kadence/state.json, and report: events read and damaged, whether the cache had agreed with the journal, and what the fold surfaces (contested claims, cycles, columns not in the board). Never touches an event. Exit 1 with journal_damaged when a file cannot be read; surfaced conflicts are not errors.',
+          'Fold the whole journal and report readable and damaged entries, the strict systemic damage threshold (`events.systemicThreshold`), cache agreement, Git status (`cache.git`, `cache.gitHint`) and conflicts. Never edits events. Any damage skips the cache write and exits 1 with journal_damaged. Otherwise rebuild .kadence/state.json and exit 0 even with cache warnings or conflicts.',
         flags: ['--json'],
         json: true,
       },
       {
         name: 'stats',
         summary:
-          'Counts by status and assignee, open blockers, contested claims, and the velocity of the last three closed sprints.',
+          'Counts by status and assignee, open blockers, contested claims, and the velocity of the last three closed sprints. `openPointsByAssignee` lists `{assignee, open, openPoints, unestimated}` for each owner with open work (null for unassigned). `openPoints` sums known estimates, including zero. `unestimated` counts open tasks without an estimate.',
         flags: ['--json'],
         json: true,
       },
@@ -852,7 +898,7 @@ export function buildContract(version: string): Record<string, unknown> {
       {
         name: 'board export',
         summary:
-          'Write a snapshot: `--html` for one self-contained file that opens from disk, `--md` for a README or a pull request. No server and no network; nothing outlives the command.',
+          'Write an offline board snapshot with flow, velocity, cumulative flow and milestone progress. Use `--html` for a self-contained page, `--md` for Markdown or `--md --readme` to update the board section in README.md.',
         flags: ['--html', '--md', '--readme', '--file', '--json'],
         json: true,
       },
@@ -986,7 +1032,7 @@ export function buildContract(version: string): Record<string, unknown> {
       },
       {
         name: 'ui',
-        summary: 'Interactive kanban board for a person at a terminal. No --json: an agent reads `board --json` instead.',
+        summary: 'Interactive kanban board for a person at a terminal. Press s then f for Flow or v for Velocity, even without an active sprint. Use Esc to return to the board. Agents use `board --json` because ui has no --json.',
       },
       {
         name: 'hook',

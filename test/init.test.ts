@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,12 @@ let dir: string;
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
+}
+
+function isolateExcludes(): void {
+  const empty = join(dir, 'empty-excludes');
+  writeFileSync(empty, '');
+  git(dir, 'config', 'core.excludesFile', empty);
 }
 
 beforeEach(() => {
@@ -50,9 +56,113 @@ describe('getActorEmail', () => {
   });
 });
 
+describe('init cache protection', () => {
+  const cache = '.kadence/state.json';
+  beforeEach(() => {
+    git(dir, 'init', '-q');
+    isolateExcludes();
+    mkdirSync(join(dir, '.kadence'));
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each([
+    ['# .kadence/state.json\n', '\n'],
+    ['.kadence/state.json\t\n', '\n'],
+    ['.kadence/state.json\r\n!.kadence/state.json', '\r\n'],
+  ])('repairs ineffective rules once from a subdirectory and preserves line endings %j', (rules, eol) => {
+    const ignore = join(dir, '.gitignore');
+    writeFileSync(ignore, rules);
+    const result = runInit(join(dir, '.kadence'));
+    expect(result.message).toMatch(/Commit .*\.gitignore/);
+    expect(result.written).toContain('.gitignore');
+    git(dir, 'check-ignore', '--quiet', '--', cache);
+    expect(runInit(dir).written).not.toContain('.gitignore');
+    expect(readFileSync(ignore, 'utf8')).toBe(rules + (rules.endsWith('\n') ? '' : eol) + cache + eol);
+  });
+
+  it('leaves a working glob alone and omits the unchanged file from commit advice', () => {
+    const rules = '/.kadence/*.json\n';
+    writeFileSync(join(dir, '.gitignore'), rules);
+    expect(runInit(dir).written).not.toContain('.gitignore');
+    expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toBe(rules);
+  });
+
+  it('calls out a newly repaired .gitignore on repeat setup', () => {
+    runInit(dir);
+    writeFileSync(join(dir, '.gitignore'), '# .kadence/state.json\n');
+    expect(runInit(dir).message).toMatch(/commit.*\.gitignore/i);
+    git(dir, 'check-ignore', '--quiet', '--', cache);
+  });
+
+  it('warns on each run when a nested rule wins without editing it or repeating the root entry', () => {
+    const nested = join(dir, '.kadence/.gitignore');
+    writeFileSync(nested, '!state.json\n');
+    for (let i = 0; i < 2; i++) {
+      const r = runInit(dir, 'test', { hooks: false });
+      expect(r.ok).toBe(true);
+      expect(r.written).not.toContain('.kadence/');
+      expect(r.message).toMatch(/state\.json.*not ignored/i);
+      expect(r.message).toContain('.kadence/.gitignore');
+      expect(r.message).not.toMatch(/Commit \.kadence\/,/);
+    }
+    expect(readFileSync(nested, 'utf8')).toBe('!state.json\n');
+    expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toBe('.kadence/state.json\n');
+  });
+
+  it.each([
+    '/.kadence/state.json\n# tools\nnode_modules/\n',
+    '.kadence/state.json\n!keep.txt\n',
+  ])('does not reappend a root rule when a nested override wins over %j', (rules) => {
+    writeFileSync(join(dir, '.gitignore'), rules);
+    writeFileSync(join(dir, '.kadence/.gitignore'), '!state.json\n');
+    const result = runInit(dir);
+    expect(result.written).not.toContain('.gitignore');
+    expect(result.message).toMatch(/state\.json.*not ignored/i);
+    expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toBe(rules);
+  });
+
+  it('protects a tracked cache for future untracking but never changes the index or claims safety', () => {
+    writeFileSync(join(dir, cache), 'staged');
+    git(dir, 'add', '-f', '--', cache);
+    writeFileSync(join(dir, cache), 'local');
+    for (let i = 0; i < 2; i++) {
+      const r = runInit(dir);
+      expect(r.written).not.toContain('.kadence/');
+      expect(r.message).toMatch(/state\.json.*tracked/i);
+      expect(r.message).toContain('kadence doctor');
+      git(dir, 'check-ignore', '--no-index', '--quiet', '--', cache);
+    }
+    expect(execFileSync('git', ['show', ':' + cache], { cwd: dir, encoding: 'utf8' })).toBe('staged');
+    expect(readFileSync(join(dir, cache), 'utf8')).toBe('local');
+  });
+
+  it('warns without trusting an ignore pattern when the index cannot be read', () => {
+    const index = join(dir, 'broken-index');
+    writeFileSync(index, 'truncated');
+    vi.stubEnv('GIT_INDEX_FILE', index);
+    writeFileSync(join(dir, '.gitignore'), '.kadence/state.json\n');
+    const r = runInit(dir);
+    expect(r.ok).toBe(true);
+    expect(r.message).toMatch(/could not verify.*state\.json/i);
+    expect(r.message).toContain('kadence doctor');
+    expect(r.written).not.toContain('.kadence/');
+  });
+
+  it.skipIf(process.platform === 'win32')('does not follow a symlink when trying to protect the cache', () => {
+    const other = join(dir, 'other');
+    writeFileSync(other, 'leave alone\n');
+    symlinkSync(other, join(dir, '.gitignore'));
+    const r = runInit(dir);
+    expect(readFileSync(other, 'utf8')).toBe('leave alone\n');
+    expect(r.message).toMatch(/state\.json.*not ignored/i);
+    expect(r.written).not.toContain('.gitignore');
+  });
+});
+
 describe('runInit', () => {
   beforeEach(() => {
     git(dir, 'init', '-q');
+    isolateExcludes();
     git(dir, 'config', 'user.email', 'tester@example.com');
   });
 

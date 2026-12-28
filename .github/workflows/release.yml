@@ -3,32 +3,79 @@ name: Release
 on:
   push:
     tags: ['v*']
-  # Manual runs matter more than they look: a rerun reuses the environment from
-  # when the run started, so a secret added afterwards is invisible to it. This
-  # is how you retry a release without moving the tag.
+  # A fresh dispatch can retry a release without moving its tag.
   workflow_dispatch:
     inputs:
       tag:
         description: Tag to publish, e.g. v0.1.0
         required: true
+        type: string
+
+concurrency:
+  group: kadence-release
+  cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
-      # `contents: write` only for the release the last step creates; nothing
-      # here pushes a commit or moves a branch.
       contents: write
       id-token: write
+    defaults:
+      run:
+        shell: bash
 
     steps:
-      # Pinned to a commit SHA rather than the mutable `v4` tag; the comment
-      # carries the version. See the same note in ci.yml.
+      - name: Validate release tag
+        id: target
+        env:
+          LC_ALL: C
+          MANUAL_TAG: ${{ inputs.tag }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            push)
+              if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+                echo "Release pushes must target refs/tags/." >&2
+                exit 1
+              fi
+              tag=${GITHUB_REF#refs/tags/}
+              ;;
+            workflow_dispatch)
+              tag=$MANUAL_TAG
+              ;;
+            *)
+              echo "Unsupported release event." >&2
+              exit 1
+              ;;
+          esac
+          decimal='(0|[1-9][0-9]*)'
+          if [[ ! "$tag" =~ ^v${decimal}\.${decimal}\.${decimal}(-rc\.${decimal})?$ ]]; then
+            echo "Expected a tag vX.Y.Z or vX.Y.Z-rc.N with canonical decimal components." >&2
+            exit 1
+          fi
+          printf 'tag=%s\nref=refs/tags/%s\n' "$tag" "$tag" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # A manual run checks out the tag it was given; a tag push already
-          # has it.
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ steps.target.outputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify checked-out tag
+        env:
+          TAG_REF: ${{ steps.target.outputs.ref }}
+        run: |
+          tag_object=$(git show-ref --verify --hash "$TAG_REF")
+          tag_commit=$(git rev-parse --verify "${tag_object}^{commit}")
+          if [[ "$(git rev-parse --verify HEAD)" != "$tag_commit" ]]; then
+            echo "Checkout does not match $TAG_REF." >&2
+            exit 1
+          fi
+          # An annotated tag has its own object ID as well as a commit ID.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_SHA" != "$tag_commit" && "$GITHUB_SHA" != "$tag_object" ]]; then
+            echo "Checkout does not match the pushed tag SHA." >&2
+            exit 1
+          fi
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -36,30 +83,73 @@ jobs:
           registry-url: https://registry.npmjs.org
           cache: npm
 
-      # --ignore-scripts blocks dependency lifecycle scripts only. This
-      # package's own prepublishOnly still runs on publish below, which is
-      # what keeps a red suite from shipping. See the note in ci.yml.
+      - name: Plan release
+        id: release
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: node scripts/release.mjs plan "$TAG" >> "$GITHUB_OUTPUT"
+
       - run: npm ci --ignore-scripts
 
-      # prepublishOnly runs typecheck, tests and build; publishing cannot
-      # happen on a red suite.
-      - run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      # The command reference of exactly this version, read out of the binary
-      # that was just published. The site keeps its own committed copy so a
-      # deploy never depends on the network, and this is where that copy comes
-      # from — one download instead of a checkout and a build.
-      #
-      # `npm publish` ran prepublishOnly, so dist/ is the published build.
-      - name: Attach the command reference to the release
+      - name: Typecheck, test, and build
         run: |
-          node scripts/reference.mjs
-          gh release create "$TAG" \
-            --title "$TAG" \
-            --notes "kadence $TAG is on npm. \`dist/reference.json\` below is every command, flag and error code of this version, generated from the binary — it is what the site's CLI page is built from." \
-            dist/reference.json
+          git config --global user.email "ci@example.com"
+          git config --global user.name "CI"
+          npm run prepublishOnly
+
+      - name: Download candidate reference
+        if: steps.release.outputs.candidate != ''
         env:
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          CANDIDATE: ${{ steps.release.outputs.candidate }}
           GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$CANDIDATE" --pattern reference.json \
+            --output "$RUNNER_TEMP/kadence-candidate-reference.json"
+
+      - name: Verify built reference
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          CANDIDATE: ${{ steps.release.outputs.candidate }}
+        run: |
+          args=("$TAG")
+          if [[ -n "$CANDIDATE" ]]; then
+            args+=("$RUNNER_TEMP/kadence-candidate-reference.json")
+          fi
+          node scripts/release.mjs verify "${args[@]}"
+
+      - name: Pack verified build
+        run: npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+
+      - name: Publish verified tarball
+        env:
+          EXPECTED_TAG: ${{ steps.target.outputs.tag }}
+          TAG: ${{ steps.release.outputs.tag }}
+          CHANNEL: ${{ steps.release.outputs.channel }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          expected_channel=latest
+          if [[ "$TAG" == *-rc.* ]]; then
+            expected_channel=next
+          fi
+          if [[ -z "$TAG" || "$TAG" != "$EXPECTED_TAG" || "$CHANNEL" != "$expected_channel" ]]; then
+            echo "Release tag and channel must match the validated target and its npm channel." >&2
+            exit 1
+          fi
+          tarball="$RUNNER_TEMP/kadence-${TAG#v}.tgz"
+          test -f "$tarball"
+          npm publish "$tarball" --ignore-scripts --tag "$CHANNEL" --provenance --access public
+
+      - name: Attach the command reference to the release
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          CHANNEL: ${{ steps.release.outputs.channel }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$CHANNEL" == next ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" --verify-tag "${flags[@]}" \
+            --title "$TAG" \
+            --notes "kadence $TAG is on npm. The attached reference.json lists the commands, flags, and error codes from this build." \
+            dist/reference.json

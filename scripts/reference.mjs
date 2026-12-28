@@ -30,7 +30,7 @@ const OUT = fileURLToPath(new URL('../dist/reference.json', import.meta.url));
 
 /** Runs the built CLI and returns stdout. Its stderr is never part of a contract. */
 function cli(args) {
-  return execFileSync('node', [CLI, ...args], {
+  return execFileSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, NO_COLOR: '1' },
@@ -105,16 +105,19 @@ export function buildReference() {
   };
 }
 
-// Only when run directly: importing this from a test must not write a file.
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+export function writeReference({ stdout = false } = {}) {
   const reference = buildReference();
   const json = `${JSON.stringify(reference, null, 2)}\n`;
 
-  if (process.argv.includes('--stdout')) {
+  if (stdout) {
     process.stdout.write(json);
   } else {
     writeFileSync(OUT, json);
     const kb = (Buffer.byteLength(json) / 1024).toFixed(0);
     console.error(`wrote dist/reference.json (${kb} KB, ${reference.commands.length} commands)`);
   }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  writeReference({ stdout: process.argv.includes('--stdout') });
 }

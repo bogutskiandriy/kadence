@@ -1,3 +1,5 @@
+import type { FlowEvent } from '../core/event.js';
+import { boardReports, type BoardReports } from './board-reports.js';
 import type { ProjectState, Task, Milestone } from '../core/projection.js';
 import { TERMINAL_STATUS, CANCELLED_STATUS } from '../core/projection.js';
 import { isOpen } from '../core/projection.js';
@@ -55,7 +57,45 @@ function taskRow(task: Task, milestones: readonly Milestone[]): string {
   )} | ${task.estimate ?? ''} | ${cell(task.assignee ?? '')} | ${criteria} | ${cell(milestone)} |`;
 }
 
-export function boardMarkdown(state: ProjectState, generatedAt: Date = new Date()): string {
+function reportLines({ flow, velocity, cfd, milestones, milestoneCaption }: BoardReports): string[] {
+  const metrics = (values: Record<string, string | number>) =>
+    Object.entries(values).map(([key, value]) => `**${key}** ${cell(String(value))}`).join(' · ');
+  const lines = [
+    '', '## Reports', '', '### Flow', '', cell(flow.caption), '', metrics(flow.metrics),
+  ];
+  for (const note of flow.notes) lines.push('', cell(note));
+
+  lines.push('', '### Velocity');
+  if (velocity.rows.length) {
+    lines.push('', '| Closed sprint | Committed points | Finished points | Carried points |', '|---|---:|---:|---:|');
+    for (const row of velocity.rows) {
+      lines.push(`| ${cell(row.name)} | ${row.committed} | ${row.velocity} | ${row.carriedOver} |`);
+    }
+  }
+  for (const note of velocity.notes) lines.push('', cell(note));
+
+  lines.push('', '### Cumulative flow (CFD)', '', cfd.caption, '');
+  if (cfd.peak) {
+    lines.push(`| Date | ${cfd.statuses.map(cell).join(' | ')} |`, '|---|' + '---:|'.repeat(cfd.statuses.length));
+    for (const row of cfd.rows) lines.push(`| ${row.date} | ${row.counts.join(' | ')} |`);
+  } else {
+    lines.push('No tasks in this window.');
+  }
+
+  lines.push('', '### Milestone progress', '', milestoneCaption);
+  for (const m of milestones) {
+    lines.push('', `#### ${cell(m.title)}`);
+    if (m.metrics) lines.push('', metrics(m.metrics));
+    lines.push('', m.notes.map(cell).join(' '));
+  }
+  return lines;
+}
+
+export function boardMarkdown(
+  state: ProjectState,
+  generatedAt: Date = new Date(),
+  events?: readonly FlowEvent[],
+): string {
   const lines: string[] = ['# Board'];
   const stamp = generatedAt.toISOString().slice(0, 16).replace('T', ' ');
   lines.push('', `Snapshot of \`.kadence/\` at ${stamp} UTC. Regenerate with \`kadence board export --md\`.`);
@@ -87,6 +127,8 @@ export function boardMarkdown(state: ProjectState, generatedAt: Date = new Date(
       );
     }
   }
+
+  lines.push(...reportLines(boardReports(state, generatedAt, events)));
 
   if (hasTasks) {
     lines.push('', '## Tasks', '', '| Task | Title | Status | Priority | Points | Assignee | Criteria | Milestone |', '|---|---|---|---|---|---|---|---|');

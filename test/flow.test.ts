@@ -273,6 +273,42 @@ describe('flowReport', () => {
 });
 
 describe('cfdReport', () => {
+  it('serializes counts for columns named after Object properties', () => {
+    const t = gen();
+    const state = project([
+      ev('board.configured', gen(), { statuses: ['__proto__', 'constructor', 'done'] }, day(1)),
+      created(t, day(29)),
+      moved(t, 'constructor', day(29)),
+      moved(t, '__proto__', day(30)),
+    ]);
+    const report = cfdReport(state, TODAY, 2);
+    expect(report.statuses).toEqual(['backlog', '__proto__', 'constructor', 'done']);
+    expect(JSON.parse(JSON.stringify(report.days.map((row) => row.counts)))).toEqual([
+      { backlog: 0, ['__proto__']: 0, constructor: 1, done: 0 },
+      { backlog: 0, ['__proto__']: 1, constructor: 0, done: 0 },
+    ]);
+  });
+
+  it('appends only historical columns occupied at day end in the window and fills missing counts', () => {
+    const t = gen();
+    const state = project([
+      created(t, day(1)),
+      moved(t, 'old', day(2)),
+      moved(t, 'backlog', day(28)),
+      moved(t, 'transient', day(29)),
+      moved(t, 'constructor', day(29, 12)),
+      moved(t, 'orphan', day(30)),
+      ev('board.configured', gen(), { statuses: ['backlog', 'done'] }, day(30, 12)),
+    ]);
+    const report = cfdReport(state, TODAY, 3);
+    expect(report.statuses).toEqual(['backlog', 'done', 'orphan', 'constructor']);
+    expect(report.days.map((row) => row.counts)).toEqual([
+      { backlog: 1, done: 0, orphan: 0, constructor: 0 },
+      { backlog: 0, done: 0, orphan: 0, constructor: 1 },
+      { backlog: 0, done: 0, orphan: 1, constructor: 0 },
+    ]);
+  });
+
   it('counts tasks per column at the end of each day, subtracting on a move back', () => {
     const t = gen();
     const events = [

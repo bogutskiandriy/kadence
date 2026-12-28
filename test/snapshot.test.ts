@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createUlid } from '../src/core/ulid.js';
 import { append, compact, eventsDir, readAll } from '../src/core/store.js';
 import { loadOrBuild, snapshotPath, SNAPSHOT_VERSION } from '../src/core/snapshot.js';
+import { forecastReport } from '../src/core/forecast.js';
 import { project } from '../src/core/projection.js';
 import type { FlowEvent } from '../src/core/event.js';
 
@@ -210,6 +211,37 @@ describe('loadOrBuild', () => {
     expect(loadOrBuild(root).fromCache).toBe(false);
   });
 
+  it('rebuilds pre-forecast caches and retains the last event even after compaction', () => {
+    for (let i = 0; i < 9; i++) {
+      const task = created('Task');
+      append(root, task);
+      append(root, moved(task.id, 'done'));
+    }
+    const a = created('Last');
+    const last = moved(a.id, 'done');
+    append(root, a);
+    append(root, last);
+    const query = { by: '2026-09-12' };
+    const forecast = forecastReport(loadOrBuild(root).state, query);
+    expect(forecast.simulations).toBe(10_000);
+    const path = snapshotPath(root);
+    const snap = JSON.parse(readFileSync(path, 'utf8'));
+    snap.version = 'kadence-snapshot/16';
+    delete snap.state.lastEvent;
+    writeFileSync(path, JSON.stringify(snap));
+
+    const rebuilt = loadOrBuild(root);
+    expect(rebuilt.fromCache).toBe(false);
+    expect(rebuilt.state.lastEvent).toEqual({ id: last.id, ts: last.ts });
+    expect(compact(root, '2026-10').archivedEvents).toBe(20);
+    const archived = loadOrBuild(root);
+    expect(archived.fromCache).toBe(false);
+    expect(forecastReport(archived.state, query)).toEqual(forecast);
+    const warm = loadOrBuild(root);
+    expect(warm.fromCache).toBe(true);
+    expect(warm.state).toEqual(rebuilt.state);
+  });
+
   it('the cache keeps KAD-N numbers stable', () => {
     append(root, created('First'));
     append(root, created('Second'));
@@ -236,7 +268,7 @@ describe('the cache must not serve a shape from an older version of the code', (
    * that every existing user has a stale cache.
    */
   const PROJECTED_SHAPE = {
-    version: 'kadence-snapshot/15',
+    version: 'kadence-snapshot/17',
     task: [
       'id', 'label', 'title', 'description', 'type', 'priority', 'status', 'labels',
       'assignee', 'reporter', 'sprint', 'milestone', 'parent', 'blockedBy', 'start', 'due', 'rank', 'claimedBy',
@@ -251,7 +283,7 @@ describe('the cache must not serve a shape from an older version of the code', (
     // Pinned with 14, when the Scrum work gave a sprint its goal and the
     // record of what its close carried on, and the state its Product Goals.
     // Neither had a list before, so neither would have failed when it changed.
-    sprint: ['id', 'name', 'description', 'startDate', 'endDate', 'goal', 'status', 'closedBy', 'carried', 'taskIds'],
+    sprint: ['id', 'name', 'description', 'startDate', 'endDate', 'goal', 'status', 'closedBy', 'atClose', 'carried', 'taskIds'],
     goal: ['id', 'label', 'text', 'status', 'setAt', 'by', 'closedBy'],
     document: [
       'id', 'label', 'title', 'body', 'tasks', 'revision', 'revisions', 'conflicts',
@@ -275,7 +307,7 @@ describe('the cache must not serve a shape from an older version of the code', (
     // change nobody bumped the version for.
     state: [
       'tasks', 'decisions', 'documents', 'milestones', 'notes', 'sprints', 'goals', 'templates', 'statuses', 'dod', 'started', 'startedChanges',
-      'orphanStatuses', 'cycles', 'pending', 'rejected',
+      'orphanStatuses', 'cycles', 'pending', 'rejected', 'lastEvent',
     ],
   };
 

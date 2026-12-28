@@ -94,7 +94,7 @@ function dayStart(iso: string): number {
 }
 
 /** Monday of the ISO week the date falls in. */
-function mondayOf(iso: string): string {
+export function mondayOf(iso: string): string {
   const d = new Date(dayStart(iso));
   const shift = (d.getUTCDay() + 6) % 7;
   return isoDay(d.getTime() - shift * DAY_MS);
@@ -426,7 +426,8 @@ export function cfdReport(state: ProjectState, today: Date = new Date(), windowD
   const rows: CfdRow[] = [];
   for (let d = dayStart(w.from); d <= dayStart(w.to); d += DAY_MS) {
     const dayEnd = d + DAY_MS;
-    const counts: Record<string, number> = {};
+    // Column names such as __proto__ and constructor are ordinary keys.
+    const counts: Record<string, number> = Object.create(null);
     for (const st of statuses) counts[st] = 0;
     for (const track of tracks) {
       // Advance through every change that happened before this day ended.
@@ -435,7 +436,13 @@ export function cfdReport(state: ProjectState, today: Date = new Date(), windowD
         track.next += 1;
       }
       if (track.createdAt >= dayEnd) continue;
-      counts[track.status] = (counts[track.status] ?? 0) + 1;
+      const count = counts[track.status];
+      if (count === undefined) {
+        // A removed column first seen at day end was empty on all earlier rows.
+        statuses.push(track.status);
+        for (const row of rows) row.counts[track.status] = 0;
+      }
+      counts[track.status] = (count ?? 0) + 1;
     }
     rows.push({ date: isoDay(d), counts });
   }

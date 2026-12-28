@@ -6,6 +6,7 @@ import {
   widgetText,
   statusColor,
   renderCard,
+  renderBlockerDetail,
   decorateCard,
   renderField,
   HINTS,
@@ -13,7 +14,7 @@ import {
   columnWidths,
   CARD_MARKS,
 } from './theme.js';
-import { readyTasks } from '../core/query.js';
+import { makeBlockerCounter, readyTasks } from '../core/query.js';
 import {
   createKeyRouter,
   moveCursor,
@@ -78,6 +79,25 @@ export interface BoardCallbacks {
   sprintStart: () => string | null;
   sprintClose: () => string | null;
   burndown: () => string;
+  flow: () => string;
+  velocity: () => string;
+}
+
+type ReportActions = Record<string, { label: string; run: () => void }>;
+
+/** The same keys drive both the sprint menu hints and the commands. */
+export function sprintMenu(
+  callbacks: Pick<BoardCallbacks, 'burndown' | 'flow' | 'velocity' | 'sprintStart' | 'sprintClose'>,
+  showReport: (title: string, body: string) => void,
+  act: (result: string | null) => void,
+): ReportActions {
+  return {
+    b: { label: 'burndown', run: () => showReport('Burndown', callbacks.burndown()) },
+    f: { label: 'Flow', run: () => showReport('Flow', callbacks.flow()) },
+    v: { label: 'Velocity', run: () => showReport('Velocity', callbacks.velocity()) },
+    n: { label: 'start next', run: () => act(callbacks.sprintStart()) },
+    x: { label: 'close sprint', run: () => act(callbacks.sprintClose()) },
+  };
 }
 
 interface Column {
@@ -135,6 +155,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
   });
 
   let { state } = callbacks.reload();
+  let countBlockers = makeBlockerCounter(state.tasks);
   let branch = callbacks.branchEventIds();
   let filter = '';
   /** Show only what can be started right now — the board's `kadence ready`. */
@@ -326,6 +347,13 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
     });
   }
 
+  function reloadState(): void {
+    // Before the read, not after: see JournalWatcher.acknowledge.
+    watcher?.acknowledge();
+    state = callbacks.reload().state;
+    countBlockers = makeBlockerCounter(state.tasks);
+  }
+
   /**
    * Recomputes and repaints the board.
    *
@@ -336,9 +364,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
    */
   function refresh(reload = false, follow: string | null = null): void {
     if (reload) {
-      // Before the read, not after: see JournalWatcher.acknowledge.
-      watcher?.acknowledge();
-      state = callbacks.reload().state;
+      reloadState();
       branch = callbacks.branchEventIds();
     }
 
@@ -448,6 +474,8 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
 
   /** Sizes the columns to the screen: empty ones narrow, the rest sharing what is left. */
   function layout(): void {
+    // A resize or reload can put a different status under the held pointer.
+    dragging = null;
     const capacity = Math.max(1, Math.floor(Number(screen.width) / 22));
     const first = Math.max(0, focused - capacity + 1);
     const visible = columns.slice(first, first + capacity);
@@ -485,7 +513,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       } else {
         col.list.setItems(
           col.tasks.map((t, row) =>
-            decorateCard(renderCard(t, innerWidth), hasFocus && row === col.cursor, width - 3),
+            decorateCard(renderCard(t, innerWidth, countBlockers(t)), hasFocus && row === col.cursor, width - 3),
           ),
         );
       }
@@ -530,6 +558,23 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       keys: true,
       mouse: true,
     });
+    // Button.press() focuses the button first, cancelling the textbox on
+    // blur. Emit the prompt's own press event without moving focus. Blessed
+    // sends click to the original target even on release elsewhere, so only
+    // accept a left press and release on the same button.
+    let pressed: blessed.Widgets.Node | null = null;
+    for (const button of box.children) {
+      if (button.type !== 'button') continue;
+      button.removeAllListeners('click');
+      button.on('mousedown', (data) => {
+        if (isMouseMotion(data)) return;
+        pressed = data.button === 'left' ? button : null;
+      });
+      button.on('mouseup', (data) => {
+        if (pressed === button && data.button === 'left') button.emit('press');
+      });
+    }
+    box.onScreenEvent('mouseup', () => { pressed = null; });
     box.input(terminalText(label), terminalText(initial), (_err, value) => {
       box.destroy();
       release();
@@ -618,6 +663,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       bottom: 2,
       tags: true,
       scrollable: true,
+      alwaysScroll: true,
     });
 
     // The keys stay on the last line whatever the dialog holds; at the end of
@@ -654,7 +700,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       list.scrollTo(cursor);
 
       const extra = [
-        task.blockedBy.length > 0 ? `{red-fg}blocked by ${task.blockedBy.length} task(s){/}` : '',
+        renderBlockerDetail(countBlockers(task)),
         task.parent !== null ? '{gray-fg}has a parent{/}' : '',
         task.loggedHours > 0 ? `{gray-fg}logged ${task.loggedHours.toFixed(1)}h{/}` : '',
         '',
@@ -666,6 +712,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       ].filter((l) => l !== '');
 
       info.setContent(extra.join('\n'));
+      clampDialogScroll(info);
       keyLine.setContent(
         fitHints(
           // Closing first: on a narrow terminal the last hints are the ones dropped.
@@ -690,13 +737,12 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
     const close = (): void => {
       release();
       box.destroy();
-      refresh(true);
+      refresh(true, task.id);
     };
 
     /** Re-reads the task so the dialog shows what was actually saved. */
     function reloadTask(): void {
-      watcher?.acknowledge();
-      state = callbacks.reload().state;
+      reloadState();
       const fresh = state.tasks.find((t) => t.id === task.id);
       if (fresh === undefined) {
         close();
@@ -766,8 +812,21 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
     screen.render();
   }
 
+  function dialogPageSize(box: blessed.Widgets.BoxElement): number {
+    return Math.max(1, Number(box.height) - Number(box.iheight));
+  }
+
+  // blessed rechecks the top row when it rewraps text, but skips that
+  // after a height-only resize. Keep a valid position, even on the last page.
+  function clampDialogScroll(box: blessed.Widgets.BoxElement): void {
+    const lastStart = Math.max(0, box.getScrollHeight() - dialogPageSize(box));
+    if (box.childBase > lastStart) box.scroll(lastStart - box.childBase);
+  }
+
   function scrollDialog(box: blessed.Widgets.BoxElement, event: KeyEvent): void {
-    const page = Math.max(1, Number(box.height) - 2);
+    // alwaysScroll moves the viewport immediately instead of moving an
+    // invisible cursor inside it. A page excludes borders and padding.
+    const page = dialogPageSize(box);
     switch (event.name) {
       case 'home': box.setScrollPerc(0); break;
       case 'end': box.setScrollPerc(100); break;
@@ -785,7 +844,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
    * Keys on the left, what a card's marks mean on the right. It used to be 60
    * columns wide and capped at 30 rows, so two lines wrapped mid-sentence and
    * the closing hint fell off the bottom. Side by side it fits a 40-row
-   * terminal without scrolling; under about 116 columns it stacks.
+   * terminal without scrolling. Narrower windows stack the two columns.
    */
   function showHelp(): void {
     const head = (text: string): string => `{bold}${text}{/bold}`;
@@ -815,7 +874,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       '',
       head('Board'),
       row('n', 'new task'),
-      row('s', 'sprint: status, start, close, burndown'),
+      row('s', 'sprint: status, start, close, burndown, f Flow, v Velocity'),
       row('S', 'add the selected task to the active sprint'),
       row('q', 'quit; Ctrl-C always works'),
     ];
@@ -833,29 +892,35 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
     // Frame, padding, and one spare cell: blessed wraps a line that exactly
     // fills the box.
     const chrome = 7;
-    const sideBySide = (screen.width as number) >= leftWidth + Math.max(...marks.map(visible)) + chrome + 2;
-    const body = sideBySide
-      ? keys.map((line, i) => `${line}${' '.repeat(leftWidth - visible(line))}${marks[i] ?? ''}`)
-      : [...keys, '', ...marks];
-    const rows = [...body, '', '{gray-fg}  esc closes{/gray-fg}'];
-
     const box = blessed.box({
       parent: screen,
       top: 'center',
       left: 'center',
-      width: Math.min((screen.width as number) - 2, Math.max(...rows.map(visible)) + chrome),
-      height: Math.min(rows.length + 4, (screen.height as number) - 2),
       border: { type: 'line' },
       label: ' Keys ',
       padding: { top: 1, left: 1, right: 1 },
       style: { border: { fg: THEME.borderFocus } },
       tags: true,
       scrollable: true,
-      keys: true,
+      alwaysScroll: true,
       mouse: true,
-      content: rows.join('\n'),
     });
 
+    function paintHelp(): void {
+      const sideBySide = (screen.width as number) >= leftWidth + Math.max(...marks.map(visible)) + chrome + 2;
+      const body = sideBySide
+        ? keys.map((line, i) => `${line}${' '.repeat(leftWidth - visible(line))}${marks[i] ?? ''}`)
+        : [...keys, '', ...marks];
+      const rows = [...body, '', '{gray-fg}  esc closes{/gray-fg}'];
+      box.width = Math.min((screen.width as number) - 2, Math.max(...rows.map(visible)) + chrome);
+      box.height = Math.min(rows.length + 4, (screen.height as number) - 2);
+      box.setContent(rows.join('\n'));
+      clampDialogScroll(box);
+      screen.render();
+    }
+
+    // Destroying the box also removes its screen listener.
+    box.onScreenEvent('resize', paintHelp);
     const release = router.push((event) => {
       if (isScrollKey(event)) return scrollDialog(box, event);
       release();
@@ -867,7 +932,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       box.destroy();
       refresh();
     });
-    screen.render();
+    paintHelp();
   }
 
   /**
@@ -879,12 +944,11 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
   function showReport(
     title: string,
     body: string,
-    actions: Array<{ key: string; label: string; run: () => void }>,
+    actions: ReportActions = {},
   ): void {
-    const hint =
-      actions.length > 0
-        ? `\n\n{gray-fg}${actions.map((a) => `${a.key} ${a.label}`).join('   ')}   esc close{/}`
-        : '\n\n{gray-fg}press any key to close{/}';
+    const hints = Object.entries(actions).map(([key, action]) => `${key} ${action.label}`);
+    const menu = hints.length > 0 ? hints.join('  ') + '\n' : '';
+    const hint = `\n\n{gray-fg}${menu}↑↓ scroll   esc close{/}`;
 
     const box = blessed.box({
       parent: screen,
@@ -897,14 +961,19 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       style: { border: { fg: THEME.borderFocus } },
       tags: true,
       scrollable: true,
+      alwaysScroll: true,
       mouse: true,
       content: widgetText(body) + hint,
+    });
+    box.on('resize', () => {
+      clampDialogScroll(box);
+      screen.render();
     });
 
     const release = router.push((event) => {
       if (isScrollKey(event)) return scrollDialog(box, event);
 
-      const action = actions.find((a) => a.key === event.ch);
+      const action = actions[event.ch];
       release();
       box.destroy();
 
@@ -971,7 +1040,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       const task = current();
       if (task === undefined) return;
       return prompt(`Move ${task.label} to (${visibleStatuses().join(', ')}):`, '', (value) =>
-        act(callbacks.move(task.id, value)),
+        act(callbacks.move(task.id, value), task.id),
       );
     }
     if (ch === 'a') {
@@ -1027,11 +1096,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       return act(callbacks.addToSprint(task.id));
     }
     if (ch === 's') {
-      return showReport('Sprint', callbacks.sprintStatus(), [
-        { key: 'b', label: 'burndown', run: () => showReport('Burndown', callbacks.burndown(), []) },
-        { key: 'n', label: 'start next sprint', run: () => act(callbacks.sprintStart()) },
-        { key: 'x', label: 'close sprint', run: () => act(callbacks.sprintClose()) },
-      ]);
+      return showReport('Sprint', callbacks.sprintStatus(), sprintMenu(callbacks, showReport, act));
     }
 
     if (ch === '/') {
@@ -1052,7 +1117,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
 
     if (ch === 'r') {
       say('Reloaded.', THEME.info);
-      return refresh(true);
+      return refresh(true, current()?.id ?? null);
     }
     // `r` has meant reload since the board shipped, so the ready filter takes
     // the shifted key rather than retraining a reflex people already have.
@@ -1110,6 +1175,7 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       if (task === undefined) return;
       return act(
         task.claimedBy === null ? callbacks.claim(task.id) : callbacks.release(task.id),
+        task.id,
       );
     }
     if (ch === '?') return showHelp();
@@ -1139,7 +1205,17 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
     });
   }
 
-  screen.on('mousedown', (data: { x: number; y: number }) => {
+  // blessed can report motion with a button held as another press.
+  // X10 and urxvt offset the button code by 32, SGR does not.
+  function isMouseMotion(data: { type?: string; raw?: readonly unknown[] }): boolean {
+    const button = data.raw?.[0];
+    const offset = data.type === 'X10' || data.type === 'urxvt' ? 32 : 0;
+    return typeof button === 'number' && ((button - offset) & 32) !== 0;
+  }
+
+  screen.on('mousedown', (data: { x: number; y: number; type?: string; raw?: readonly unknown[] }) => {
+    if (isMouseMotion(data)) return;
+    dragging = null;
     if (router.isDialogOpen()) return;
     const index = columnAt(data.x, data.y);
     if (index === -1) return;
@@ -1154,17 +1230,19 @@ export function runBoardUi(callbacks: BoardCallbacks): void {
       col.cursor = row;
       dragging = { task, from: index };
     }
-    refresh();
+    // Refocusing a scrolled board must not shift columns before mouseup.
+    paintSelection();
   });
 
   screen.on('mouseup', (data: { x: number; y: number }) => {
-    if (router.isDialogOpen() || dragging === null) return;
+    const drag = dragging;
+    dragging = null;
+    if (router.isDialogOpen() || drag === null) return;
     const target = columnAt(data.x, data.y);
 
-    if (target !== -1 && target !== dragging.from) {
-      act(callbacks.move(dragging.task.id, columns[target]!.status), dragging.task.id);
+    if (target !== -1 && target !== drag.from) {
+      act(callbacks.move(drag.task.id, columns[target]!.status), drag.task.id);
     }
-    dragging = null;
   });
 
   // Widths are cells now, not percentages, so a resize has to lay out again.

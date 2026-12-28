@@ -11,7 +11,7 @@ import { decodeEvent, parse, serialize, type FlowEvent } from './event.js';
  */
 
 /** Share of unreadable events above which staying silent is unsafe. */
-const SYSTEMIC_CORRUPTION_RATIO = 0.2;
+export const SYSTEMIC_CORRUPTION_RATIO = 0.2;
 
 export function dataDir(root: string): string {
   return join(root, '.kadence');

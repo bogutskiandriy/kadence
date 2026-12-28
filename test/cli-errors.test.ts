@@ -96,6 +96,36 @@ describe('an argument the parser refuses', () => {
   });
 });
 
+describe('an assignee flag on task edit', () => {
+  beforeEach(() => {
+    expect(run(['task', 'add', 'Owned', '--assignee', 'owner@example.com', '--estimate', '2']).code).toBe(0);
+  });
+
+  it.each(['other@example.com', ''])('rejects --assignee %j without changing the estimate', (who) => {
+    const before = events();
+    const { body, code } = json(['task', 'edit', 'KAD-1', '--assignee', who, '--estimate', '5', '--json']);
+    expect(events()).toEqual(before);
+    expect(code).toBe(2);
+    expect(body).toMatchObject({
+      schema: 'kadence/v1',
+      ok: false,
+      error: { code: 'invalid_argument', message: expect.stringMatching(/--assignee[\s\S]*kadence task assign/) },
+    });
+  });
+
+  it('directs -a alone to task assign without falling back to the editor', () => {
+    const before = events();
+    const r = run(['task', 'edit', 'KAD-1', '-a', 'other@example.com']);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toContain('--assignee');
+    expect(r.stderr).toContain('kadence task assign');
+    expect(r.stderr).toContain('none');
+    expect(r.stderr).not.toMatch(/editor/i);
+    expect(events()).toEqual(before);
+  });
+});
+
 describe('a flag given twice', () => {
   it('keeps --json on when it is repeated', () => {
     const { body, code } = json(['task', 'add', 'Once', '--json', '--json']);

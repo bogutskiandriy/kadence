@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInit } from '../src/cli/commands/init.js';
-import { runTaskAdd, runTaskMove, runTaskClaim } from '../src/cli/commands/task.js';
-import { runSprintCreate, runSprintAdd, runSprintClose } from '../src/cli/commands/sprint.js';
+import { runTaskAdd, runTaskEdit, runTaskMove, runTaskClaim } from '../src/cli/commands/task.js';
+import { runSprintCreate, runSprintAdd, runSprintClose, runSprintEdit } from '../src/cli/commands/sprint.js';
 import { runSprintRetro } from '../src/cli/commands/sprint.js';
 import { runGoalSet } from '../src/cli/commands/goal.js';
 import { runDecisionAdd } from '../src/cli/commands/decision.js';
@@ -76,6 +76,26 @@ describe('report review', () => {
     const r = runReport(dir, env, 'review', {});
     expect(r.ok).toBe(true);
     expect((r.data!['review'] as Record<string, unknown>)['sprint']).toBe('Sprint 1');
+  });
+
+  it('keeps the original scope growth when unfinished work carries to the next sprint', () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    runSprintEdit(dir, env, 'Sprint 1', { startDate: yesterday });
+    runSprintCreate(dir, env, 'Sprint 2');
+    const review = () => runReport(dir, env, 'review', { sprint: 'Sprint 1', json: true }).data!['review'];
+    expect(review()).toMatchObject({ scopeAdded: 10, committed: 10 });
+    expect(runSprintClose(dir, env, { carryTo: 'next' }).ok).toBe(true);
+    expect(runTaskEdit(dir, env, 'KAD-2', { estimate: 21 }).ok).toBe(true);
+    expect(runTaskMove(dir, env, 'KAD-2', 'done').ok).toBe(true);
+    expect(runTaskMove(dir, env, 'KAD-1', 'in_progress').ok).toBe(true);
+    expect(review()).toMatchObject({
+      status: 'closed', scopeAdded: 10, committed: 10, velocity: 3,
+      done: [{ label: 'KAD-1', estimate: 3 }],
+      notDone: [
+        { label: 'KAD-2', status: 'in_progress', estimate: 5 },
+        { label: 'KAD-3', status: 'backlog', estimate: 2 },
+      ],
+    });
   });
 
   it('takes --sprint', () => {

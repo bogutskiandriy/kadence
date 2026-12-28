@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { readdirSync, readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 /**
  * The reference the site publishes is generated from the built binary, never
@@ -48,7 +49,7 @@ interface Reference {
 let reference: Reference;
 
 beforeAll(() => {
-  const r = spawnSync('node', [GENERATOR, '--stdout'], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [GENERATOR, '--stdout'], { encoding: 'utf8' });
   expect(r.status, `generator failed:\n${r.stderr}`).toBe(0);
   reference = JSON.parse(r.stdout) as Reference;
 }, 30_000);
@@ -130,10 +131,42 @@ describe('the generated reference', () => {
   it('writes JSON and nothing else to stdout', () => {
     // The site reads this through a pipe at build time. A stray warning on
     // stdout is the fifth bug in the family CLAUDE.md lists.
-    const r = spawnSync('node', [GENERATOR, '--stdout'], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [GENERATOR, '--stdout'], { encoding: 'utf8' });
     expect(() => JSON.parse(r.stdout)).not.toThrow();
     // The generator runs the CLI once per command: 1.5 s locally, past the
     // harness's default five seconds on a busy CI runner (Node 20,
     // 2026-10-02). What is tested is the output, not the speed.
   }, 30_000);
 });
+
+it('packs the executable, worker and matching reference from the clean build', () => {
+  // Global setup already built dist. Rebuilding here would race other CLI tests.
+  const dir = mkdtempSync(join(tmpdir(), 'kadence-pack-'));
+  try {
+    const output = execSync('npm pack --json --offline --ignore-scripts', {
+      encoding: 'utf8',
+      env: { ...process.env, npm_config_pack_destination: dir, npm_config_cache: join(dir, 'cache') },
+    });
+    const [pack] = JSON.parse(output);
+    const paths = pack.files.map((file: { path: string }) => file.path);
+    expect(paths).toContain('dist/cli.js');
+    expect(paths).toContain('dist/chunks/read-batch.mjs');
+    expect(paths).toContain('dist/reference.json');
+
+    execFileSync('tar', ['-xzf', pack.filename], { cwd: dir });
+    const cwd = join(dir, 'package');
+    const pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'));
+    expect(pkg.bin.kadence).toBe('dist/cli.js');
+    const cli = join(cwd, pkg.bin.kadence);
+    expect(readFileSync(cli, 'utf8')).toMatch(/^#!\/usr\/bin\/env node\n/);
+    if (process.platform !== 'win32') expect(statSync(cli).mode & 0o100).toBeTruthy();
+
+    const packed = JSON.parse(readFileSync(join(cwd, 'dist/reference.json'), 'utf8'));
+    const schema = execFileSync(process.execPath, [cli, 'schema', '--json'], { cwd, encoding: 'utf8' });
+    expect(packed.tool.version).toBe(pkg.version);
+    expect(packed.contract).toEqual(JSON.parse(schema).contract);
+    expect(packed).toEqual(reference);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);

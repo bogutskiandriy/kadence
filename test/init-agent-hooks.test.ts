@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { runInit, HOOK_COMMAND, PROMPT_HOOK_COMMAND } from '../src/cli/commands/init.js';
 import { runSessionHook } from '../src/cli/commands/hook.js';
 import { runTaskAdd } from '../src/cli/commands/task.js';
@@ -161,6 +161,106 @@ describe('a file that is already there', () => {
     const r = runInit(dir);
     expect(readFileSync(join(dir, '.cursor', 'hooks.json'), 'utf8')).toBe('{ "version": 1, ');
     expect(r.message).toMatch(/not valid JSON/);
+  });
+});
+
+describe('unsupported hook settings', () => {
+  const claude = '.claude/settings.json';
+  const codex = '.codex/hooks.json';
+  const cursor = '.cursor/hooks.json';
+  const copilot = '.github/hooks/kadence.json';
+
+  it.each<[string, unknown]>([
+    [claude, []],
+    [codex, null],
+    [cursor, false],
+    [claude, { hooks: [] }],
+    [codex, { hooks: null }],
+    [cursor, { hooks: 'custom' }],
+    [copilot, { hooks: [] }],
+    [claude, { hooks: { SessionStart: { command: 'mine' } } }],
+    [codex, { hooks: { UserPromptSubmit: false } }],
+    [claude, { hooks: { UserPromptSubmit: null } }],
+    [codex, { hooks: { SessionStart: [null] } }],
+    [claude, { hooks: { UserPromptSubmit: [[]] } }],
+    [codex, { hooks: { UserPromptSubmit: ['mine'] } }],
+    [claude, { hooks: { SessionStart: [{ command: 'mine' }] } }],
+    [codex, { hooks: { SessionStart: [{ matcher: 'startup', hooks: {} }] } }],
+    [claude, { hooks: { UserPromptSubmit: [{ hooks: null }] } }],
+    [codex, { hooks: { UserPromptSubmit: [{ hooks: [null] }] } }],
+    [claude, { hooks: { SessionStart: [{ hooks: [{}, []] }] } }],
+    [codex, { hooks: { SessionStart: [{ hooks: [1] }] } }],
+    [cursor, { hooks: { sessionStart: { command: 'mine' } } }],
+    [copilot, { hooks: { sessionStart: null } }],
+    [cursor, { hooks: { sessionStart: false } }],
+    [copilot, { hooks: { sessionStart: [null] } }],
+    [cursor, { hooks: { sessionStart: [{ command: 'kadence hook cursor-session' }, []] } }],
+    [copilot, { hooks: { sessionStart: ['mine'] } }],
+  ])('leaves %s intact and out of commit advice for %j', (rel, settings) => {
+    const path = join(dir, rel);
+    const raw = `  ${JSON.stringify(settings)}\r\n`;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, raw);
+
+    for (const already of [false, true]) {
+      const result = runInit(dir);
+      expect(result.ok).toBe(true);
+      expect(result.alreadyInitialized).toBe(already);
+      expect(readFileSync(path, 'utf8')).toBe(raw);
+      expect(result.written).not.toContain(rel);
+      if (!already) expect(result.message.match(/^Commit .+$/m)?.[0]).not.toContain(rel);
+      const lines = result.message.replaceAll('\\', '/').split('\n');
+      const index = lines.findIndex((line) => line.includes(rel));
+      expect(index).toBeGreaterThanOrEqual(0);
+      const warning = lines.slice(index, index + 2).join('\n');
+      expect(warning).toMatch(/unsupported|unexpected/i);
+      expect(warning).toContain('kadence init');
+    }
+  });
+
+  it('skips an unreadable Claude file and continues initialising the repository', () => {
+    mkdirSync(join(dir, claude), { recursive: true });
+    const result = runInit(dir);
+    expect(result.ok).toBe(true);
+    expect(result.message.replaceAll('\\', '/')).toContain(claude);
+    expect(result.message).toMatch(/could not (be )?read/i);
+    expect(result.written).not.toContain(claude);
+    expect(existsSync(join(dir, '.kadence/events'))).toBe(true);
+  });
+
+  it('skips a non-directory agent path and still installs the next agent', () => {
+    writeFileSync(join(dir, '.codex'), 'custom');
+    const result = runInit(dir, 'dev', { hooksFor: ['codex', 'cursor'] });
+    expect(readFileSync(join(dir, '.codex'), 'utf8')).toBe('custom');
+    expect(result.message).toContain(codex);
+    expect(result.written).not.toContain(codex);
+    expect(result.written).toContain(cursor);
+    expect(existsSync(join(dir, cursor))).toBe(true);
+  });
+
+  it('skips the entire file before upgrading a legacy hook and still upgrades another agent', () => {
+    const session = [{ matcher: ['custom'], hooks: [{ command: null }, { command: 'kadence prime' }] }];
+    const raw = JSON.stringify({ hooks: { SessionStart: session, UserPromptSubmit: {} } });
+    mkdirSync(join(dir, '.claude'));
+    writeFileSync(join(dir, claude), raw);
+    mkdirSync(join(dir, '.codex'));
+    writeFileSync(join(dir, codex), JSON.stringify({ model: 'custom', hooks: { SessionStart: session, Stop: false } }));
+
+    const result = runInit(dir);
+    expect(readFileSync(join(dir, claude), 'utf8')).toBe(raw);
+    expect(result.written).not.toContain(claude);
+    const advice = result.message.match(/^Commit .+$/m)?.[0];
+    expect(advice).not.toContain(claude);
+    expect(advice).toContain(codex);
+    expect(result.written).toContain(codex);
+    expect(json(codex)).toMatchObject({
+      model: 'custom',
+      hooks: {
+        Stop: false,
+        SessionStart: [{ matcher: ['custom'], hooks: [{ command: null }, { command: HOOK_COMMAND }] }],
+        UserPromptSubmit: [{ hooks: [{ command: PROMPT_HOOK_COMMAND }] }],
+      },
+    });
   });
 });
 

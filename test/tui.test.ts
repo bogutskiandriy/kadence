@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import blessed from 'blessed';
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   renderCard,
+  renderBlockerDetail,
   stripTags,
   statusColor,
   decorateCard,
@@ -15,12 +17,15 @@ import {
   columnWidths,
   CARD_MARKS,
 } from '../src/tui/theme.js';
+import { sprintMenu } from '../src/tui/board.js';
 import { setBoardField } from '../src/cli/commands/ui.js';
 import { createUlid } from '../src/core/ulid.js';
+import { makeBlockerCounter } from '../src/core/query.js';
 import { project } from '../src/core/projection.js';
 import type { FlowEvent } from '../src/core/event.js';
 
 const gen = createUlid();
+const { strWidth } = (blessed as typeof blessed & { unicode: { strWidth(text: string): number } }).unicode;
 
 function task(data: Record<string, unknown>) {
   const id = gen();
@@ -38,25 +43,25 @@ function task(data: Record<string, unknown>) {
 
 describe('card rendering', () => {
   it('displays braces literally on both selected and unselected cards', () => {
-    const card = renderCard(task({ title: 'Plan {bold} draft' }), 50);
+    const card = renderCard(task({ title: 'Plan {bold} draft' }), 50, 0);
     for (const selected of [true, false]) {
       expect(decorateCard(card, selected)).toContain('{open}bold{close}');
     }
   });
 
   it('fits within the column width', () => {
-    const card = renderCard(task({ title: 'A'.repeat(200), estimate: 5 }), 30);
+    const card = renderCard(task({ title: 'A'.repeat(200), estimate: 5 }), 30, 0);
     expect(stripTags(card).length).toBeLessThanOrEqual(32);
   });
 
   it('never splits a multi-byte character when truncating', () => {
-    const card = renderCard(task({ title: '🚀'.repeat(60) }), 24);
+    const card = renderCard(task({ title: '🚀'.repeat(60) }), 24, 0);
     expect(stripTags(card)).not.toContain('�');
   });
 
   it('marks priority so urgent work is findable without reading', () => {
-    expect(renderCard(task({ priority: 'urgent' }), 40)).toContain('‼');
-    expect(renderCard(task({ priority: 'low' }), 40)).toContain('↓');
+    expect(renderCard(task({ priority: 'urgent' }), 40, 0)).toContain('‼');
+    expect(renderCard(task({ priority: 'low' }), 40, 0)).toContain('↓');
   });
 
   it('marks a blocked task', () => {
@@ -67,12 +72,65 @@ describe('card rendering', () => {
       { id: blocker, type: 'task.created', entity: blocker, actor: 'a@b.c', ts: '2026-09-03T10:00:00.000Z', source: 'human', data: { title: 'B' } },
       { id: gen(), type: 'task.blocked_by_added', entity: id, actor: 'a@b.c', ts: '2026-09-03T10:00:00.000Z', source: 'human', data: { blocker } },
     ];
-    const t = project(events).tasks.find((x) => x.title === 'T')!;
-    expect(renderCard(t, 40)).toContain('⊘');
+    const work = project(events).tasks.find((x) => x.title === 'T')!;
+    expect(stripTags(renderCard(work, 60, 0))).not.toContain('⊘');
+    expect(stripTags(renderCard(work, 60, 1))).toContain('⊘');
+  });
+
+  it.each([22, 23])('keeps blocker and contested marks ahead of metadata at width %i', (width) => {
+    const work = { ...task({ title: 'Ship', assignee: 'andriy@example.com', estimate: 3 }), label: 'KAD-12' };
+    const contested = { ...work, contestedBy: ['a@example.com', 'b@example.com'] };
+    for (const count of [1, 0, 1]) {
+      const card = stripTags(renderCard(work, width, count));
+      const conflict = stripTags(renderCard(contested, width, count));
+      for (const row of [card, conflict]) {
+        expect(row).toContain('KAD-12 Ship');
+        expect(row.includes('⊘')).toBe(count > 0);
+        expect(strWidth(row)).toBeLessThanOrEqual(width);
+      }
+      expect(conflict).toContain('⚑');
+    }
+    expect(stripTags(renderCard(contested, 60, 1))).toContain('KAD-12 Ship @andriy 3 ⊘⚑');
+  });
+
+  it('fits both warnings even when the title or label must shrink', () => {
+    const work = { ...task({ title: 'Ship 🚀 now' }), label: 'KAD-12', contestedBy: ['a@example.com', 'b@example.com'] };
+    for (const width of [2, 10, 14, 16, 20]) {
+      const card = stripTags(renderCard(work, width, 1));
+      expect(card).toContain('⊘⚑');
+      expect(strWidth(card)).toBeLessThanOrEqual(width);
+    }
+  });
+
+  it('updates a filtered card and its details when a hidden blocker clears and reopens', () => {
+    const finished = { ...task({ title: 'Finished' }), status: 'done' };
+    const blocker = task({ title: 'Hidden' });
+    const work = { ...task({ title: 'Visible' }), blockedBy: [finished.id, blocker.id] };
+
+    function snapshot(status: string) {
+      const tasks = [work, finished, { ...blocker, status }];
+      const countBlockers = makeBlockerCounter(tasks);
+      const visible = tasks.filter((t) => t.id === work.id);
+      const cards = visible.map((t) => stripTags(renderCard(t, 60, countBlockers(t))));
+      return { cards, detail: renderBlockerDetail(countBlockers(work)) };
+    }
+
+    const { cards, detail } = snapshot('todo');
+    expect(cards[0]).toContain('⊘');
+    expect(stripTags(detail)).toContain('blocked by 1');
+
+    const cleared = snapshot('done');
+    expect(cleared.cards[0]).not.toContain('⊘');
+    expect(cleared.detail).toBe('');
+
+    const reopened = snapshot('in_progress');
+    expect(reopened.cards[0]).toContain('⊘');
+    expect(stripTags(reopened.detail)).toContain('blocked by 1');
+    expect(work.blockedBy).toEqual([finished.id, blocker.id]);
   });
 
   it('shows assignee and estimate compactly', () => {
-    const card = stripTags(renderCard(task({ assignee: 'dev@example.com', estimate: 8 }), 50));
+    const card = stripTags(renderCard(task({ assignee: 'dev@example.com', estimate: 8 }), 50, 0));
     expect(card).toContain('@dev');
     expect(card).toContain('8');
   });
@@ -159,6 +217,37 @@ describe('board key routing', () => {
   it('claim and the ready filter are reachable', () => {
     expect(bound).toContain('C');
     expect(bound).toContain('R');
+  });
+});
+
+describe('sprint menu routing', () => {
+  it.each([
+    ['f', 'Flow', 'flow text'],
+    ['v', 'Velocity', 'velocity text'],
+    ['b', 'Burndown', 'burndown text'],
+    ['n', 'action', 'started'],
+    ['x', 'action', 'closed'],
+  ])('routes %s to one command, only on demand', (key, destination, message) => {
+    const calls: string[] = [];
+    const command = (text: string) => () => {
+      calls.push(text);
+      return text;
+    };
+    const shown: Array<[string, string | null]> = [];
+    const menu = sprintMenu({
+      flow: command('flow text'),
+      velocity: command('velocity text'),
+      burndown: command('burndown text'),
+      sprintStart: command('started'),
+      sprintClose: command('closed'),
+    }, (title, text) => shown.push([title, text]), (text) => shown.push(['action', text]));
+
+    expect(calls).toEqual([]);
+    expect(menu.S).toBeUndefined();
+    expect(menu.escape).toBeUndefined();
+    menu[key]?.run();
+    expect(calls).toEqual([message]);
+    expect(shown).toEqual([[destination, message]]);
   });
 });
 
@@ -318,19 +407,19 @@ describe('multi-line descriptions', () => {
 
 describe('selection highlight', () => {
   it('marks the selected card and leaves the rest alone', () => {
-    const card = renderCard(task({ title: 'Selected' }), 30);
+    const card = renderCard(task({ title: 'Selected' }), 30, 0);
     expect(decorateCard(card, true)).toContain('{cyan-bg}');
     expect(decorateCard(card, false)).not.toContain('{cyan-bg}');
   });
 
   it('strips inner colours from the selected row so the highlight is solid', () => {
     // Per-word colours inside an inverted row make it look corrupted.
-    const card = renderCard(task({ priority: 'urgent', estimate: 5 }), 30);
+    const card = renderCard(task({ priority: 'urgent', estimate: 5 }), 30, 0);
     expect(decorateCard(card, true).match(/\{/g)?.length).toBe(3);
   });
 
   it('keeps unselected rows aligned with the selected one', () => {
-    const card = renderCard(task({ title: 'T' }), 30);
+    const card = renderCard(task({ title: 'T' }), 30, 0);
     expect(stripTags(decorateCard(card, false)).length).toBe(stripTags(card).length + 1);
   });
 });
@@ -339,7 +428,7 @@ describe('hallmark review: cards read on any terminal', () => {
   it('uses no emoji: they render two cells wide and break the column budget', () => {
     const t = task({ title: 'T', due: '2020-01-01' });
     t.comments.push({ id: 'c', author: 'a', text: 'x', ts: '2026-09-03T10:00:00.000Z' } as never);
-    const card = stripTags(renderCard(t, 40));
+    const card = stripTags(renderCard(t, 40, 0));
     // \uD83D\uDCAC \uD83D\uDCC5 \u23F0 were the marks; each takes two cells while the width budget
     // counted one, so the comment mark came out as "?" at the column edge.
     expect(card).not.toMatch(/[\u{1F300}-\u{1FAFF}\u23F0]/u);
@@ -349,30 +438,30 @@ describe('hallmark review: cards read on any terminal', () => {
 
   it('never prints white text, which disappears on a light terminal', () => {
     for (const priority of ['low', 'normal', 'high', 'urgent']) {
-      expect(renderCard(task({ priority, estimate: 2 }), 40)).not.toContain('white');
+      expect(renderCard(task({ priority, estimate: 2 }), 40, 0)).not.toContain('white');
     }
   });
 
   it('shortens a long assignee so the title keeps its room', () => {
-    const card = stripTags(renderCard(task({ title: 'Submit the package', assignee: 'bogutski2005@gmail.com' }), 30));
+    const card = stripTags(renderCard(task({ title: 'Submit the package', assignee: 'bogutski2005@gmail.com' }), 30, 0));
     expect(card).toContain('@bogutsk…');
     expect(card).toContain('Submit');
   });
 
   it('marks a plain task with nothing, not a middle dot', () => {
-    expect(stripTags(renderCard(task({ title: 'Plain' }), 40))).not.toContain('·');
+    expect(stripTags(renderCard(task({ title: 'Plain' }), 40, 0))).not.toContain('·');
   });
 
   it('dims finished work so open work is what the eye finds', () => {
     const done = { ...task({ title: 'Shipped', priority: 'urgent' }), status: 'done' };
-    const card = renderCard(done, 40);
+    const card = renderCard(done, 40, 0);
     expect(card.startsWith('{gray-fg}')).toBe(true);
     expect(card.match(/\{/g)?.length).toBe(2);
   });
 
   it('keeps the selected card in the same columns as the others', () => {
     // The selected row used to drop the gutter and shift one cell left.
-    const card = renderCard(task({ title: 'T' }), 30);
+    const card = renderCard(task({ title: 'T' }), 30, 0);
     const on = stripTags(decorateCard(card, true));
     const off = stripTags(decorateCard(card, false));
     expect(on.indexOf('T')).toBe(off.indexOf('T'));
@@ -380,7 +469,7 @@ describe('hallmark review: cards read on any terminal', () => {
   });
 
   it('fills the column with the selection bar when given a width', () => {
-    const card = renderCard(task({ title: 'T' }), 30);
+    const card = renderCard(task({ title: 'T' }), 30, 0);
     expect(stripTags(decorateCard(card, true, 31))).toHaveLength(31);
   });
 
@@ -484,14 +573,14 @@ describe('renderers that had no test', () => {
     const b = task({ title: 'B' });
     a.parent = b.id;
     b.parent = a.id;
-    expect(() => renderTaskTree([a, b], false)).not.toThrow();
+    expect(() => renderTaskTree([a, b], false, () => 0)).not.toThrow();
   });
 
   it('a task whose parent is filtered out still appears', async () => {
     const { renderTaskTree } = await import('../src/cli/output.js');
     const child = task({ title: 'Child' });
     child.parent = 'MISSING_PARENT_ULID_0000000';
-    expect(renderTaskTree([child], false)).toContain('Child');
+    expect(renderTaskTree([child], false, () => 0)).toContain('Child');
   });
 
   it('colours are off when NO_COLOR is set, whatever the terminal', async () => {

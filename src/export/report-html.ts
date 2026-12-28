@@ -1,13 +1,15 @@
 import type { FlowReport, CfdReport, Percentiles, TimeInStatusReport } from '../core/flow.js';
-import { type AttentionReport, describeSignal } from '../core/attention.js';
+import { type AttentionReport, describeAttention, describeSignal } from '../core/attention.js';
 import { esc, page, BASE_STYLE, VIZ_STYLE } from './page.js';
 import { columnsChart, stackedAreaChart, barsChart, percentileStrips, lineChart, type Series } from './svg.js';
 import type { Burndown } from '../core/burndown.js';
-import type { Burnup } from '../core/burnup.js';
+import { type Burnup, burnupScopeNotes } from '../core/burnup.js';
+import type { MilestoneReport } from '../core/milestone-report.js';
 import type { VelocitySeries } from '../core/velocity.js';
 import type { WorkloadReport } from '../core/workload.js';
 import type { SprintReview, DailyScrum } from '../core/scrum.js';
 import type { Timeline, TimelineBar, Span, Scale } from '../core/timeline.js';
+import type { ForecastView } from './forecast.js';
 import type { Calendar } from '../core/calendar.js';
 
 /**
@@ -119,13 +121,15 @@ export function burnupHtml(b: Burnup, generatedAt: Date = new Date()): string {
     ),
   );
 
-  if (b.days.length === 0 || b.scopeNow + b.scopeAtStart === 0) {
+  if (b.days.every((day) => day.scope === 0 && day.done === 0)) {
     body.push('<p class="empty">Nothing to chart: no task in this sprint carries an estimate.</p>');
     body.push(footer(`${b.sprintName}, ${b.days.length} days.`));
     return page('kadence burnup', BASE_STYLE + VIZ_STYLE, body);
   }
 
   const last = b.days[b.days.length - 1]!;
+  // A one-point path needs a marker. A shared point needs just the Done marker.
+  const markScope = b.days.length === 1 && last.scope !== last.done;
   body.push(
     '<div class="tiles">',
     tile('Scope at the start', String(b.scopeAtStart), 'points in the sprint on day one'),
@@ -139,12 +143,16 @@ export function burnupHtml(b: Burnup, generatedAt: Date = new Date()): string {
       lineChart({
         labels: b.days.map((d) => d.date),
         series: [
-          { name: 'Scope', color: '--muted', values: b.days.map((d) => d.scope), reference: true },
+          { name: 'Scope', color: '--muted', values: b.days.map((d) => d.scope), reference: !markScope },
           { name: 'Done', color: '--s1', values: b.days.map((d) => d.done) },
         ],
         unit: 'points',
       }),
-      'Points in the sprint and points done at the end of each day. Scope goes down only when a task is cancelled or moved to another sprint: the journal has no event for taking a task out of a sprint.',
+      `Points in the sprint and points done ${
+        b.finalDone === null
+          ? 'at the end of each day'
+          : 'at the end of each earlier day and at sprint close for the final point'
+      }. ${burnupScopeNotes.join(' ')}`,
     ),
   );
   body.push(
@@ -156,7 +164,124 @@ export function burnupHtml(b: Burnup, generatedAt: Date = new Date()): string {
     '</details>',
   );
   body.push(footer(`${b.sprintName}, ${b.days.length} days.`));
-  return page('kadence burnup', BASE_STYLE + VIZ_STYLE, body);
+  const style = '.viz .dot[fill="var(--muted)"] { fill: var(--muted); }';
+  return page('kadence burnup', BASE_STYLE + VIZ_STYLE + style, body);
+}
+
+export function forecastHtml(v: ForecastView, command: string): string {
+  const body = [
+    `<h1>${esc(v.question)}</h1>`,
+    `<p class="stamp">${esc(v.anchor)} ${esc(v.history)}</p>`,
+  ];
+  if (v.rows.length) {
+    body.push(table(
+      [{ head: 'Percentile' }, { head: v.column, num: true }],
+      v.rows.map(({ rank, value }) => `<tr><th scope="row">${esc(rank)}</th><td class="num">${esc(value)}</td></tr>`),
+    ));
+  } else {
+    body.push('<p class="callout">Too little history to forecast.</p>');
+  }
+  body.push(
+    '<h2>How the forecast works</h2>',
+    ...v.details.map((line) => `<p>${esc(line)}</p>`),
+    `<p class="stamp">Regenerate with <code>kadence report ${esc(command)} --html</code></p>`,
+    footer([v.boundary, v.seed].filter(Boolean).join(' ')),
+  );
+  const style = 'main { max-width: 46rem; overflow-wrap: anywhere; } td.num { font-weight: 600; }';
+  return page('kadence forecast', BASE_STYLE + VIZ_STYLE + style, body);
+}
+
+/** Milestone history starts at first membership. Only project pace uses the window. */
+export function milestoneHtml(r: MilestoneReport, generatedAt: Date = new Date()): string {
+  const { milestone, weeklyRemaining: weeks, forecastRange, window, unestimatedRatio } = r;
+  const last = weeks.at(-1);
+  const closed = milestone.status === 'closed';
+  const body = [
+    `<h1>Milestone ${esc(milestone.label)} · ${esc(milestone.name)}</h1>`,
+    stamp(
+      [
+        closed && last ? `Closed on ${r.asOf} UTC.` : `${closed ? 'Closed' : 'Open'} as of ${r.asOf} UTC.`,
+        milestone.due === null ? 'No due date.' : `Due ${milestone.due}.`,
+        `Generated ${utcStamp(generatedAt)}.`,
+      ],
+      `kadence report milestone ${milestone.label} --since ${window.days}d --html`,
+    ),
+  ];
+
+  if (last) {
+    body.push(
+      '<div class="tiles">',
+      tile('Scope', String(last.scope), 'known points'),
+      tile('Remaining', String(last.remaining), 'known points in open tasks'),
+      tile('Open tasks', String(last.open), `of ${last.tasks} in scope`),
+      unestimatedRatio === null
+        ? tile('Unestimated', '–', 'no tasks in scope')
+        : tile(
+            'Unestimated',
+            unestimatedRatio.toLocaleString('en', { style: 'percent', maximumFractionDigits: 2 }),
+            `${last.unestimated} of ${last.tasks} in scope`,
+            unestimatedRatio >= 0.3,
+          ),
+      '</div>',
+    );
+  }
+  if (forecastRange) {
+    body.push(
+      `<p class="callout">Estimated completion <strong>${esc(forecastRange.from)} to ${esc(forecastRange.to)}</strong> UTC.</p>`,
+    );
+  }
+  body.push(notesOf(r.notes));
+
+  if (last) {
+    body.push('<h2>Weekly progress</h2>');
+    if (weeks.length === 1) {
+      body.push('<p class="empty">A trend chart needs at least two weekly snapshots.</p>');
+    } else {
+      const series = [
+        { name: 'Scope', color: '--muted', values: weeks.map((w) => w.scope), reference: true },
+        { name: 'Remaining', color: '--s1', values: weeks.map((w) => w.remaining) },
+      ];
+      body.push(
+        legend(series),
+        figure(
+          lineChart({ labels: weeks.map((w) => w.date), series, unit: 'points' }),
+          'Known points in scope and still open at each snapshot. Weeks start on Monday UTC.',
+        ),
+      );
+    }
+    body.push(
+      table(
+        [
+          { head: 'Week of' }, { head: 'As of' }, { head: 'Scope (pts)', num: true },
+          { head: 'Remaining (pts)', num: true }, { head: 'Tasks', num: true },
+          { head: 'Open', num: true }, { head: 'Unestimated', num: true },
+        ],
+        weeks.map((w) =>
+          `<tr><td>${esc(w.week)}</td><td>${esc(w.date)}</td><td class="num">${w.scope}</td>` +
+          `<td class="num">${w.remaining}</td><td class="num">${w.tasks}</td>` +
+          `<td class="num">${w.open}</td><td class="num">${w.unestimated}</td></tr>`,
+        ),
+      ),
+    );
+  } else {
+    body.push('<p class="empty">No weekly snapshots available.</p>');
+  }
+
+  if (!closed) {
+    body.push(
+      '<h2>Project throughput</h2>',
+      `<p>${esc(window.from)} to ${esc(window.to)} UTC (${window.days}d). Only complete Monday–Sunday weeks count.</p>`,
+      r.throughput.length === 0
+        ? '<p class="empty">No complete weeks in this window.</p>'
+        : table(
+            [{ head: 'Week of' }, { head: 'Tasks finished', num: true }],
+            r.throughput.map((w) => `<tr><td>${esc(w.week)}</td><td class="num">${w.finished}</td></tr>`),
+          ),
+    );
+  }
+  body.push(footer(`${milestone.label} · ${weeks.length} weekly snapshot${weeks.length === 1 ? '' : 's'}.`));
+  const style = 'h1 { overflow-wrap: anywhere; } .rows td { white-space: nowrap; }';
+  return page(`kadence milestone ${milestone.label} · ${milestone.name}`, BASE_STYLE + VIZ_STYLE + style, body);
 }
 
 /** A column is numeric or it is not; the header has to agree with the cells. */
@@ -400,7 +525,7 @@ export function attentionHtml(r: AttentionReport, generatedAt: Date = new Date()
     stamp(
       [
         `As of ${r.asOf} UTC.`,
-        `Work past "${r.started}" that nobody is moving — silent or ownerless for ${r.threshold} days or more, or blocked by work that is already done.`,
+        describeAttention(r),
         `Generated ${utcStamp(generatedAt)}.`,
       ],
       'kadence report attention --html',
@@ -412,7 +537,7 @@ export function attentionHtml(r: AttentionReport, generatedAt: Date = new Date()
     tile(
       'Needs attention',
       String(r.rows.length),
-      r.rows.length === 0 ? 'nothing is stuck' : `of the work in flight`,
+      r.rows.length === 0 ? 'nothing is stuck' : 'tasks with at least one signal',
       r.rows.length > 0,
     ),
     tile('Threshold', `${r.threshold} d`, 'silence before a task counts as stalled'),
@@ -420,7 +545,7 @@ export function attentionHtml(r: AttentionReport, generatedAt: Date = new Date()
   );
 
   if (r.rows.length === 0) {
-    body.push('<p class="empty">Nothing is stalled, unowned, claimed and forgotten, or waiting on work that is already done.</p>');
+    body.push('<p class="empty">No stalled work, missing owners, stale claims or cleared blockers to review.</p>');
   } else {
     const shown = r.rows.slice(0, 20);
     body.push(
@@ -435,7 +560,7 @@ export function attentionHtml(r: AttentionReport, generatedAt: Date = new Date()
           unit: 'days of silence',
           reference: { value: r.threshold, label: `${r.threshold} d` },
         }),
-        `Days since the task last moved. The line is the ${r.threshold}-day threshold; everything here is already past it, and a bar turns critical past twice it.`,
+        `Days since the last task event. The line marks ${r.threshold} days of silence. Cleared blockers can appear immediately.`,
       ),
     );
     body.push(

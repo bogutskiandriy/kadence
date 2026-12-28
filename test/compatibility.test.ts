@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, rmSync, cpSync, readdirSync, readFileSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { readAll } from '../src/core/store.js';
 import { project } from '../src/core/projection.js';
+import inventory from './fixtures/journal-versions.json';
 
 /**
  * A journal written by any released kadence folds, with today's code, into
@@ -19,21 +21,29 @@ import { project } from '../src/core/projection.js';
  */
 
 const FIXTURES = join(import.meta.dirname, 'fixtures', 'journals');
-const versions = readdirSync(FIXTURES).sort();
+const versions = readdirSync(FIXTURES, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name)
+  .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+
+const fullReplay = ['0.11.0', '0.12.1', '0.12.2'];
+
+type Listed = Record<string, unknown> & { id: string };
 
 interface View {
   version: string;
-  tasks: { tasks: Array<Record<string, unknown>> } | null;
-  decisions: { decisions: Array<Record<string, unknown>> } | null;
+  commands: Array<{ command: string; ok: boolean }>;
+  tasks: { tasks: Array<Listed & { comments: object[]; criteria: object[] }> } | null;
+  decisions: { decisions: Listed[] } | null;
 }
 
 /** The fixture's events, read by the real reader from a real `.kadence/`. */
-function load(version: string) {
+function withJournal<T>(version: string, run: (root: string) => T): T {
   const root = mkdtempSync(join(tmpdir(), `kadence-compat-${version}-`));
   try {
     mkdirSync(join(root, '.kadence'), { recursive: true });
     cpSync(join(FIXTURES, version, 'events'), join(root, '.kadence', 'events'), { recursive: true });
-    return readAll(root);
+    return run(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -42,18 +52,52 @@ function load(version: string) {
 const viewOf = (version: string): View =>
   JSON.parse(readFileSync(join(FIXTURES, version, 'view.json'), 'utf8')) as View;
 
+// The independently recorded 0.10.0 scenario catches substitutions even if
+// every new snapshot was regenerated with the same changed commands.
+const scenarioCommands = viewOf('0.10.0').commands.map((c) => c.command);
+
+// Match by ULID, regardless of list order. Only today's answer may gain fields.
+function expectReplay<K extends 'tasks' | 'decisions'>(
+  cwd: string, key: K, captured: Record<K, Listed[]>, args: string[],
+) {
+  const output = execFileSync(process.execPath, [resolve('dist/cli.js'), ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'user.email',
+      GIT_CONFIG_VALUE_0: 'fixture@example.com',
+    },
+  });
+  const current = JSON.parse(output) as Record<K, Listed[]>;
+  const byId = (a: Listed, b: Listed) => a.id.localeCompare(b.id);
+  expect({ ...current, [key]: current[key].toSorted(byId) }).toMatchObject({
+    ...captured, [key]: captured[key].toSorted(byId),
+  });
+}
+
 describe('journals written by every released version', () => {
-  it('covers every minor version from 0.1 to the current one', () => {
-    const minors = new Set(versions.map((v) => v.split('.').slice(0, 2).join('.')));
-    for (const minor of ['0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8']) {
-      expect(minors, minor).toContain(minor);
+  it('has a journal directory for every release in the inventory', () => {
+    expect(versions).toEqual(inventory);
+  });
+
+  it('keeps all minor lines through 0.12 even if the inventory shrinks', () => {
+    const minors = new Set(inventory.map((v) => v.split('.').slice(0, 2).join('.')));
+    for (let minor = 1; minor <= 12; minor++) {
+      expect(minors).toContain(`0.${minor}`);
     }
+    expect(inventory).toEqual(expect.arrayContaining(fullReplay));
   });
 
   describe.each(versions)('%s', (version) => {
-    const read = load(version);
+    const read = withJournal(version, readAll);
     const state = project(read.events);
     const view = viewOf(version);
+
+    it('records the view of the named release', () => {
+      expect(view.version).toBe(version);
+    });
 
     it('reads every event: none corrupted, none of an unknown type', () => {
       expect(read.corrupted).toEqual([]);
@@ -98,6 +142,39 @@ describe('journals written by every released version', () => {
         }
       }
     });
+
+    if (fullReplay.includes(version)) {
+      it('captures the complete scenario, including events invisible in both lists', () => {
+        expect(read.events).toHaveLength(26);
+        expect(view.commands).toHaveLength(24);
+        expect(view.commands.map((c) => c.command)).toEqual(scenarioCommands);
+        for (const c of view.commands) expect(c.ok, c.command).toBe(true);
+        expect(view.tasks).toMatchObject({ schema: 'kadence/v1', ok: true, tasksTotal: 4, tasksOffset: 0, cycles: [] });
+        expect(view.decisions).toMatchObject({ schema: 'kadence/v1', ok: true, decisionsTotal: 2, decisionsOffset: 0 });
+        expect(view.tasks?.tasks).toHaveLength(4);
+        expect(view.decisions?.decisions).toHaveLength(2);
+
+        // A field dropped from the fixture would look like an addition in
+        // today's output. Pin the widths of the published records only.
+        for (const task of view.tasks!.tasks) {
+          // 0.12 added start and rank.
+          expect(Object.keys(task), task.id).toHaveLength(version === '0.11.0' ? 23 : 25);
+          for (const comment of task.comments) expect(Object.keys(comment)).toHaveLength(5);
+          for (const criterion of task.criteria) expect(Object.keys(criterion)).toHaveLength(5);
+        }
+        for (const decision of view.decisions!.decisions) {
+          expect(Object.keys(decision), decision.id).toHaveLength(13);
+        }
+      });
+
+      it('replays all fields of the published task and decision lists by ID', () => {
+        withJournal(version, (cwd) => {
+          execFileSync('git', ['init', '-q'], { cwd });
+          expectReplay(cwd, 'tasks', view.tasks!, ['task', 'list', '--json', '--limit', '0']);
+          expectReplay(cwd, 'decisions', view.decisions!, ['decision', 'list', '--all', '--json']);
+        });
+      });
+    }
 
     it('folds to the same state whatever order the files are read in (I1)', () => {
       const reversed = project([...read.events].reverse());

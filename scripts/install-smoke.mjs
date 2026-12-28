@@ -21,10 +21,11 @@
  * needs the registry once, for the one dependency (blessed); kadence itself
  * makes no network call, and nothing here changes that.
  */
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, statSync, readdirSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { accessSync, constants, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 const [manager, tarballArg] = process.argv.slice(2);
 const MANAGERS = ['npm', 'pnpm', 'yarn', 'bun', 'bun-runtime', 'npx', 'pnpm-dlx', 'bunx'];
@@ -88,6 +89,7 @@ let failed = 0;
 function check(name, ok, detail = '') {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${manager}: ${name}${ok ? '' : `\n     ${detail.trim().split('\n').slice(0, 6).join('\n     ')}`}`);
   if (!ok) failed++;
+  return ok;
 }
 
 /** How each manager installs a local tarball, and how it runs the installed bin. */
@@ -105,23 +107,65 @@ const how = {
 }[manager];
 
 const kadence = (...args) => run(how.exec[0], [...how.exec[1], ...args]);
-const json = (r) => {
+function checkJson(name, args, valid) {
+  const r = kadence(...args, '--json');
+  let answer;
   try {
-    return JSON.parse(r.out);
+    answer = JSON.parse(r.out);
   } catch {
-    return { unparsed: true, out: r.out.slice(0, 300), err: r.err.slice(0, 300) };
+    // Include the raw output in the failure below.
   }
-};
-/** What to print when a JSON check fails: the answer, or why there was none. */
-const why = (v) => JSON.stringify(v).slice(0, 400);
+  const ok = r.code === 0 && answer?.ok === true && answer.schema === 'kadence/v1' && valid(answer);
+  check(name, ok, `exit ${r.code}: ${r.err.slice(0, 300)} ${r.out.slice(0, 400)}`);
+  return ok ? answer : undefined;
+}
 
-try {
-  check('the tarball exists', existsSync(tarball), tarball);
+// A .cmd alone on Unix let pnpm exec silently run a global kadence.
+function hasLocalShim(bin) {
+  if (windows) {
+    const names = ['kadence.cmd', 'kadence.exe'];
+    if (how.exec[0] === 'bunx') names.push('kadence.bunx');
+    return names.some((name) => statSync(join(bin, name), { throwIfNoEntry: false })?.isFile());
+  }
+  const file = join(bin, 'kadence');
+  try {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// Consumer jobs have no local build. Read just the shipped reference to
+// stdout, without extracting files or passing the tarball through a shell.
+function packedContract() {
+  let reference;
+  try {
+    reference = JSON.parse(execFileSync('tar', ['-xOf', tarball, 'package/dist/reference.json'], {
+      cwd: dir, encoding: 'utf8', stdio: 'pipe',
+    }));
+  } catch (error) {
+    check('packed reference is readable', false, error.message);
+    return;
+  }
+  const contract = reference?.contract;
+  const matches = (tool) => tool?.name === 'kadence' && tool.version === version;
+  const valid = matches(reference?.tool) && matches(contract?.tool) && contract.version === 'kadence/v1'
+    && Array.isArray(contract.commands) && contract.commands.length > 0;
+  if (check(`packed reference contains the kadence/${version} contract`, valid, 'Invalid tool, version or commands')) {
+    return contract;
+  }
+}
+
+function smoke() {
+  if (!check('the tarball exists', existsSync(tarball), tarball)) return;
+  const expected = packedContract();
+  if (!expected) return;
   if (dlx && shadowing.length > 0) {
     // Said, not hidden: a check that a global install could answer for.
     console.log(`     (a kadence on PATH in ${shadowing.join(', ')} is left out of this run)`);
     const found = run(how.exec[0], ['--version']);
-    check(`${how.exec[0]} is still reachable without those directories`, found.code === 0, found.err || found.out);
+    if (!check(`${how.exec[0]} is still reachable without those directories`, found.code === 0, found.err || found.out)) return;
   }
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'smoke', private: true, version: '0.0.0' }));
   run('git', ['init', '-q']);
@@ -130,35 +174,35 @@ try {
 
   if (how.install !== null) {
     const installed = run(...how.install);
-    check('installs', installed.code === 0, installed.err || installed.out);
+    if (!check('installs', installed.code === 0, installed.err || installed.out)) return;
 
     // npx, pnpm exec and bunx fall back to whatever `kadence` is on PATH when
     // the package did not install a bin — found by running this on a tarball
     // with dist/cli.js removed: a global 0.7.0 answered instead and most checks
     // passed. The shim has to be in this project, or nothing below means much.
-    const bin = join(dir, 'node_modules', '.bin');
-    const shim = ['kadence', 'kadence.cmd', 'kadence.exe', 'kadence.bunx'].some((n) => existsSync(join(bin, n)));
+    const shim = hasLocalShim(join(dir, 'node_modules', '.bin'));
     const entry = existsSync(join(dir, 'node_modules', 'kadence', 'dist', 'cli.js'));
-    check('the bin is installed in the project', shim && entry, `shim: ${shim}, dist/cli.js: ${entry}`);
+    if (!check('the bin is installed in the project', shim && entry, `shim: ${shim}, dist/cli.js: ${entry}`)) return;
   }
 
   const v = kadence('--version');
-  check(`--version names ${version}`, v.code === 0 && v.out.includes(version), v.err || v.out);
+  const token = v.out.trim().split(/\s+/, 1)[0];
+  if (!check(`--version names ${version}`, v.code === 0 && token === `kadence/${version}`, v.err || v.out)) return;
 
-  const schema = json(kadence('schema', '--json'));
-  check('schema --json is the kadence/v1 contract', schema?.schema === 'kadence/v1' && Array.isArray(schema?.contract?.commands), why(schema));
+  checkJson('schema --json matches the packed kadence/v1 contract', ['schema'], ({ contract }) =>
+    isDeepStrictEqual(contract, expected));
 
   const init = kadence('init', '--no-hooks');
   check('init writes .kadence/', init.code === 0 && existsSync(join(dir, '.kadence')), init.err || init.out);
 
-  const added = json(kadence('task', 'add', 'Smoke test the install', '--json'));
-  check('task add answers in JSON', added?.ok === true && typeof added?.task?.id === 'string', why(added));
+  const title = 'Smoke test the install';
+  const added = checkJson('task add answers in JSON', ['task', 'add', title], ({ task }) =>
+    typeof task?.id === 'string' && task.id.length > 0);
 
-  const listed = json(kadence('task', 'list', '--json'));
-  check('task list reads it back', listed?.tasks?.some((t) => t.title === 'Smoke test the install') === true, why(listed));
+  checkJson('task list reads it back', ['task', 'list'], ({ tasks }) =>
+    added && Array.isArray(tasks) && tasks.some((t) => t?.title === title && t.id === added.task.id));
 
-  const found = json(kadence('search', 'smoke install', '--json'));
-  check('search finds it', (found?.hits?.length ?? 0) > 0, why(found));
+  checkJson('search finds it', ['search', 'smoke install'], ({ hits }) => Array.isArray(hits) && hits.length > 0);
 
   const prime = kadence('prime');
   check('prime runs', prime.code === 0 && prime.out.includes('Go deeper'), prime.err || prime.out);
@@ -171,6 +215,10 @@ try {
   if (how.install === null) {
     check('nothing was installed into the project', !existsSync(join(dir, 'node_modules')), readdirSync(dir).join(', '));
   }
+}
+
+try {
+  smoke();
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

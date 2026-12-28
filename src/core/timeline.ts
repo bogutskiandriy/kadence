@@ -37,7 +37,7 @@ export interface TimelineBar {
   status: string;
   /** What the bar plans: the task's own dates, the work's where it set none. null when there is neither. */
   plan: Span | null;
-  /** `explicit`: both ends set on the task. `derived`: neither. `mixed`: one of each. */
+  /** `explicit`: only the task's dates used. `derived`: only the work's. `mixed`: one of each. */
   planSource: 'explicit' | 'derived' | 'mixed' | null;
   /** First start to last finish; `open` while some of the work is still in progress, ending today. */
   actual: (Span & { open: boolean }) | null;
@@ -142,17 +142,27 @@ export function timeline(state: ProjectState, today: Date, options: TimelineOpti
   }
 
   /** The plan, field by field: a date set on the task wins over what the work says. */
-  function plan(t: Task): Span | null {
-    const d = derived(t);
-    const from = t.start ?? d?.from ?? t.due;
-    const to = t.due ?? d?.to ?? t.start;
-    return from === null || to === null ? null : { from, to: to < from ? from : to };
+  function plan(t: Task, d: Span | null): Pick<TimelineBar, 'plan' | 'planSource'> {
+    if (t.start === null && t.due === null) {
+      return { plan: d, planSource: d === null ? null : 'derived' };
+    }
+    // A derived endpoint can extend a lone date only in the right direction.
+    // Otherwise keep the date as a one-day bar and report the mismatch below.
+    if (d !== null && (t.start === null || t.due === null)) {
+      const from = t.start ?? d.from;
+      const to = t.due ?? d.to;
+      if (from <= to) return { plan: { from, to }, planSource: 'mixed' };
+    }
+    const from = t.start ?? t.due!;
+    const to = t.due ?? from;
+    return { plan: { from, to: to < from ? from : to }, planSource: 'explicit' };
   }
 
   /** Everything the task and its descendants occupy: the bar its parent stretches to. */
   function work(t: Task): Span | null {
     if (workMemo.has(t.id)) return workMemo.get(t.id)!;
-    const result = union([plan(t), derived(t)]);
+    const d = derived(t);
+    const result = union([plan(t, d).plan, d]);
     workMemo.set(t.id, result);
     return result;
   }
@@ -199,9 +209,7 @@ export function timeline(state: ProjectState, today: Date, options: TimelineOpti
   }
 
   function bar(t: Task): TimelineBar {
-    const p = plan(t);
     const d = derived(t);
-    const own = Number(t.start !== null) + Number(t.due !== null);
     const mismatches: string[] = [];
     if (d !== null && t.due !== null && d.to > t.due) mismatches.push(`the work runs to ${d.to}, after the planned end ${t.due}`);
     if (d !== null && t.start !== null && d.from < t.start) mismatches.push(`the work starts ${d.from}, before the planned start ${t.start}`);
@@ -211,8 +219,7 @@ export function timeline(state: ProjectState, today: Date, options: TimelineOpti
       title: t.title,
       type: t.type,
       status: t.status,
-      plan: p,
-      planSource: p === null ? null : own === 2 || (own === 1 && d === null) ? 'explicit' : own === 0 ? 'derived' : 'mixed',
+      ...plan(t, d),
       actual: actual(t),
       mismatch: mismatches.length === 0 ? null : mismatches.join('; '),
     };
@@ -267,7 +274,8 @@ export function timeline(state: ProjectState, today: Date, options: TimelineOpti
 
   const bars = groups.flatMap((g) => [...(g.epic === null ? [] : [g.epic]), ...g.children]);
   const window = union([
-    ...bars.flatMap((b) => [b.plan, b.actual === null ? null : { from: b.actual.from, to: b.actual.to }]),
+    // Descendants without a row can fall outside every visible plan.
+    ...bars.flatMap((b) => [b.plan, b.actual, ...(children.get(b.id) ?? []).map(work)]),
     ...sprints,
     ...milestones.map((m) => ({ from: m.date, to: m.date })),
   ]);

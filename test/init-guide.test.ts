@@ -87,8 +87,11 @@ describe('what init tells an agent to do next', () => {
   });
 
   it('says what it wrote, for the guided setup to show', () => {
+    const empty = join(dir, 'empty-excludes');
+    writeFileSync(empty, '');
+    execFileSync('git', ['config', 'core.excludesFile', empty], { cwd: dir });
     const r = runInit(dir, 'test', { hooks: false });
-    expect(r.written).toEqual(['.kadence/', 'AGENTS.md', 'CLAUDE.md']);
+    expect(r.written).toEqual(['.kadence/', 'AGENTS.md', 'CLAUDE.md', '.gitignore']);
   });
 
   it('never waits for an answer in a pipe, even with a terminal-looking environment', () => {

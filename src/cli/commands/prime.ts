@@ -305,7 +305,9 @@ export function runPrime(
       attention.length > shownAttention.length
         ? `${shownAttention.length} of ${attention.length}`
         : `${shownAttention.length}`;
-    lines.push('', `Nobody is moving (${part}):  (kadence report attention)`);
+    const cleared = shownAttention.some((row) => row.signals.some((signal) => signal.kind === 'dead_blocker'));
+    const heading = cleared ? 'Needs attention' : 'Nobody is moving';
+    lines.push('', `${heading} (${part}):  (kadence report attention)`);
     for (const row of shownAttention) {
       lines.push(`  ${row.label} ${row.signals.map(describeSignal).join(' · ')}`);
     }

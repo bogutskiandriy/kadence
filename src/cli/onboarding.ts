@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { runInit, agentsInUse, type HookAgent } from './commands/init.js';
+import { cacheGitStatus } from './cache-git.js';
+import { runInit, agentsInUse, CACHE_WARNINGS, type HookAgent } from './commands/init.js';
 import { runBoardConfig } from './commands/board.js';
 import { runDecisionAdd } from './commands/decision.js';
 import { runPromptHook } from './commands/hook.js';
@@ -235,13 +236,23 @@ class Guide {
     }
     this.rail();
     this.done('.kadence/', 'the journal: plain files, versioned with your code');
+    for (const warning of init.cacheWarnings) this.labelled('Warning', warning, p.yellow);
     this.written.push('.kadence/ and the agent sections');
     await this.d.pause(120);
     this.done('AGENTS.md · CLAUDE.md', 'a short section on how agents read it');
-    for (const a of AGENTS.filter((x) => agents.includes(x.value))) {
+    for (const a of AGENTS) {
+      const result = init.hooks.find((h) => h.agent === a.value);
+      if (!result) continue;
       await this.d.pause(120);
-      this.done(`${a.label} hooks`, a.hook);
+      if (result.installed) this.done(`${a.label} hooks`, a.hook);
+      else {
+        this.labelled('Skipped', `${result.path} ${result.message}`, p.yellow);
+        this.rail(`Fix the file and run ${p.teal('kadence init --hooks')}.`);
+      }
     }
+    const installed = init.hooks.filter((h) => h.installed);
+    const skipped = installed.length < init.hooks.length;
+    if (skipped) this.rail(p.dim('Retry uses the defaults — Claude Code and detected agents.'));
     if (columns !== null) {
       runBoardConfig(this.d.cwd, this.d.env, columns, undefined, 'doing');
       this.done('columns', columns.split(',').join(' → '));
@@ -252,9 +263,12 @@ class Guide {
     }
 
     const made = found.adrs.length > 0 ? await this.importAdrs(found.adrs) : await this.oneByHand();
-    await this.aha(made);
-    this.teammate();
-    this.finish(init.written, 'Add kadence');
+    if (installed.some((h) => h.agent === 'claude' || h.agent === 'codex')) await this.aha(made);
+    this.teammate(installed.length > 0 && !skipped);
+    const files = [...init.written];
+    const warned = init.cacheWarnings.length > 0;
+    if (warned && (made.length || columns !== null || dod !== null)) files.push('.kadence/events/');
+    this.finish(files, warned ? null : 'Add kadence', installed.length > 0);
     return 0;
   }
 
@@ -271,9 +285,10 @@ class Guide {
     const linked = new Set(state.decisions.flatMap((d) => d.docs));
     const found = findAdrs(this.root);
     const pending = found.adrs.filter((a) => !linked.has(a.path));
+    const detected = agentsInUse(this.root);
     const agents = [
       ...(existsSync(join(this.root, '.claude', 'settings.json')) ? ['Claude Code'] : []),
-      ...AGENTS.filter((a) => a.value !== 'claude' && agentsInUse(this.root).includes(a.value as HookAgent)).map((a) => a.label),
+      ...AGENTS.filter((a) => a.value !== 'claude' && detected.includes(a.value)).map((a) => a.label),
     ];
 
     this.header('This repository already keeps a journal.');
@@ -282,7 +297,7 @@ class Guide {
     const decisions = state.decisions.filter((d) => d.supersededBy === null).length;
     for (const [k, v] of [
       ['Journal', `${p.green(SYM.ok)} ${state.tasks.length} task${state.tasks.length === 1 ? '' : 's'}, ${decisions} decision${decisions === 1 ? '' : 's'}`],
-      ['Agents', agents.length > 0 ? `${p.green(SYM.ok)} ${agents.join(', ')} read it at session start` : `${p.yellow('·')} no hooks — kadence init --hooks-for adds them`],
+      ['Agents', agents.length > 0 ? `${p.green(SYM.ok)} ${agents.join(', ')}  ${p.dim('(detected, hooks not checked)')}` : `${p.yellow('·')} none detected`],
       [
         'ADRs',
         found.dir === null
@@ -297,10 +312,13 @@ class Guide {
       this.rail(`${p.dim(k.padEnd(16))}${v}`);
     }
 
+    const cache = cacheGitStatus(this.root);
+    if (cache !== 'ignored') this.labelled('Warning', CACHE_WARNINGS[cache], p.yellow);
     if (pending.length > 0) await this.importAdrs(pending);
     if (authors.size < 2) this.teammate();
-    if (this.written.length > 0) this.finish(['.kadence/'], 'Record our ADRs as decisions');
-    else {
+    if (this.written.length > 0) {
+      this.finish(['.kadence/events/'], cache === 'ignored' ? 'Record our ADRs as decisions' : null);
+    } else {
       this.rail();
       this.out(`${p.gray(SYM.end)}  ${p.petrol('Coda keeps what you decide, and why.')}`);
       this.out();
@@ -384,25 +402,38 @@ class Guide {
     this.note('Tomorrow, a teammate asks their agent', [this.p.dim(`“${question}”`), '', ...shown]);
   }
 
-  private teammate(): void {
+  private teammate(hasHooks = false): void {
     this.note('Bring in a teammate — send them this', [
       `I set up kadence in ${this.repo}. Pull, then:`,
       `  ${this.p.teal('npm i -g kadence')}`,
-      'Your agent reads what we decided on its own.',
+      hasHooks ? 'Your agent reads what we decided on its own.' : 'Run kadence prime to see what we decided.',
     ]);
   }
 
-  private finish(files: readonly string[], message: string): void {
+  private finish(files: readonly string[], message: string | null, hasHooks = false): void {
     const p = this.p;
     this.rail();
     this.out(`${p.green(SYM.active)}  ${p.bold('kadence is set up')}`);
     this.rail();
     this.rail(p.dim('Commit when you are ready — kadence never commits for you'));
-    this.rail(`  ${p.teal(`git add ${files.join(' ')}`)}`);
-    this.rail(`  ${p.teal(`git commit -m "${message}"`)}`);
+    this.rail(p.dim('From the repository root, review changes and stage only what belongs.'));
+    const room = (this.d.io.output.columns ?? 100) - 5; // rail and indent
+    let command = 'git add';
+    for (const path of files) {
+      if (command !== 'git add' && command.length + 1 + path.length > room) {
+        this.rail(`  ${p.teal(command)}`);
+        command = 'git add';
+      }
+      command += ` ${path}`;
+    }
+    this.rail(`  ${p.teal(command)}`);
+    this.rail(`  ${p.teal('git diff --cached')}`);
+    if (message === null) this.rail(p.yellow('Resolve the cache warning before committing.'));
+    else this.rail(`  ${p.teal(`git commit -m "${message}"`)}`);
     this.rail();
-    this.rail(`${p.dim('Next')}   ${p.teal('kadence prime')}  ${p.dim('what an agent sees at session start')}`);
-    this.labelled('Undo', 'delete .kadence/, the kadence:begin…end section in AGENTS.md and CLAUDE.md, and the hook entries', p.dim);
+    this.rail(`${p.dim('Next')}   ${p.teal('kadence prime')}  ${p.dim(hasHooks ? 'what an agent sees at session start' : 'read the journal')}`);
+    const undo = 'delete .kadence/, the kadence:begin…end section in AGENTS.md and CLAUDE.md';
+    this.labelled('Undo', hasHooks ? `${undo}, and the Kadence hook entries in the listed files` : undo, p.dim);
     this.rail();
     this.out(`${p.gray(SYM.end)}  ${p.petrol('Coda keeps what you decide, and why.')}`);
     this.out();

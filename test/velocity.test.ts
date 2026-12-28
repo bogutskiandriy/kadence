@@ -115,6 +115,49 @@ describe('sprintReport', () => {
     expect(r.hoursPerPoint).toBeCloseTo(1, 1);
   });
 
+  it('keeps the report in task order even when items joined in reverse order', () => {
+    const s = sprint('S1');
+    const a = task('A', 3);
+    const b = task('B', 5);
+    const events = [
+      s, a, b,
+      ev('sprint.task_added', s.entity, { task: b.entity }),
+      ev('sprint.task_added', s.entity, { task: a.entity }),
+    ];
+    const labels = () => sprintReport(project(events), s.entity)!.carriedOver.map((t) => t.label);
+    expect(labels()).toEqual(['KAD-1', 'KAD-2']);
+    events.push(ev('sprint.closed', s.entity));
+    expect(labels()).toEqual(['KAD-1', 'KAD-2']);
+  });
+
+  it('preserves completion, hours and cancellation at the first close', () => {
+    const s = sprint('S1');
+    const a = task('A', 3);
+    const b = task('B', 5);
+    const state = project([
+      s, a, b,
+      ev('sprint.task_added', s.entity, { task: a.entity }),
+      ev('sprint.task_added', s.entity, { task: b.entity }),
+      ev('task.moved', a.entity, { to: 'in_progress' }),
+      ev('task.time_logged', a.entity, { hours: 1 }),
+      ev('task.moved', a.entity, { to: 'done' }, 120),
+      ev('task.cancelled', b.entity),
+      ev('sprint.closed', s.entity),
+      ev('task.reopened', a.entity),
+      ev('task.updated', a.entity, { estimate: 8 }),
+      ev('task.moved', a.entity, { to: 'done' }, 60),
+      ev('task.time_logged', a.entity, { hours: 2 }),
+      ev('task.reopened', b.entity),
+      ev('sprint.closed', s.entity),
+    ].reverse());
+    expect(sprintReport(state, s.entity)).toMatchObject({
+      committed: 3, velocity: 3, actualHours: 2, loggedHours: 1,
+      done: [{ id: a.entity, estimate: 3, status: 'done' }],
+      cancelled: [{ id: b.entity, status: 'cancelled' }],
+      carriedOver: [],
+    });
+  });
+
   it('excludes a task never started from the actual time', () => {
     // A backlog → done move without in_progress carries no timing information.
     const s = sprint('S1');

@@ -1,0 +1,1 @@
+{"id":"01MAWZ40N8JF66A51R8ER43FW6","type":"decision.recorded","entity":"01MAWZ40N8JF66A51R8ER43FW6","actor":"fixture@example.com","ts":"2026-12-27T23:59:35.080Z","source":"agent","data":{"title":"Identify tasks by ULID","why":"Clocks disagree between machines","rejected":"Auto-increment: collides across branches"}}

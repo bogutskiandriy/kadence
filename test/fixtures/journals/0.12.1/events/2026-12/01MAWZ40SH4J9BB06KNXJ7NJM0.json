@@ -1,0 +1,1 @@
+{"id":"01MAWZ40SH4J9BB06KNXJ7NJM0","type":"decision.recorded","entity":"01MAWZ40SH4J9BB06KNXJ7NJM0","actor":"fixture@example.com","ts":"2026-12-27T23:59:35.218Z","source":"agent","data":{"title":"Identify everything by ULID","why":"Notes and decisions need the same guarantee","supersedes":"01MAWZ40N8JF66A51R8ER43FW6"}}

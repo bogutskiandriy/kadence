@@ -15,6 +15,7 @@ import { SUMMARY_FIELDS } from '../src/cli/commands/board.js';
 import { eventIdsOnBranch } from '../src/core/git.js';
 import { flowHtml, cfdHtml } from '../src/export/report-html.js';
 import { attentionReport } from '../src/core/attention.js';
+import { forecastReport } from '../src/core/forecast.js';
 import { flowReport, cfdReport } from '../src/core/flow.js';
 import { readyTasks } from '../src/core/query.js';
 import { timeline } from '../src/core/timeline.js';
@@ -255,6 +256,24 @@ describe(`performance on ${EVENT_COUNT} events`, () => {
     // And unbounded without it — which is the reason the flag exists.
     expect(cost(deep, null)).toBeGreaterThan(cost(shallow, null) * 50);
   }, 120_000);
+
+  it('simulates 10,000 paths across the full 730-day forecast horizon under 200 ms', () => {
+    // Spread the last moves across a month with idle days and uneven batches.
+    const { events } = readAll(root);
+    for (const [i, e] of events.slice(-500).entries()) {
+      e.ts = new Date(Date.UTC(2026, 2, 1 + Math.floor(i / 17))).toISOString();
+      if (i % 3 === 0 && Math.floor(i / 17) % 7 < 5) e.data = { to: 'done' };
+    }
+    const state = project(events);
+    const query = { by: '2028-03-29' };
+    const result = forecastReport(state, query);
+    expect(result.simulations).toBe(10_000);
+    expect(result.percentiles!.p95).toBeGreaterThan(Number(result.percentiles!.p50));
+    const ms = measure(() => forecastReport(state, query));
+    // eslint-disable-next-line no-console
+    console.log(`  report forecast: ${ms.toFixed(1)} ms (10,000 paths × 730 days)`);
+    expect(ms).toBeLessThan(200);
+  });
 
   it('flow and cfd over 10k events cost a fraction of the budget', () => {
     // Both are folds over state the command has already loaded; what they add
